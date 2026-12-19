@@ -49,7 +49,7 @@ Linux, InPrivate tabs on Windows with `ClearBrowsingDataAll` on exit.
 | Bridge callbacks dropped during re-entrancy were silent. Now counted (`DROPPED_MESSAGES`). | Fixed |
 | Two preference writers with different schemas could destroy settings, including anti-fingerprinting. Now one typed writer with tests. | Fixed |
 | Bookmark titles and URLs were interpolated into `about:rustchrome-bookmarks` HTML, allowing markup injection and `javascript:` links. Now escaped at render time and limited to absolute HTTP(S) links (PR #17), with regression tests. | Fixed in 0.2.5 |
-| Linux custom title bar #16 and Windows stale shortcut #18: fixed in 0.2.5 (CSD header bar; stable shortcut working directory + uninstall script). | Fixed in 0.2.5 |
+| Windows stale shortcut #18 fixed (stable shortcut working directory + uninstall script). Linux #16: CSD attempt reverted; toolbar New tab button added, custom title bar still open. | #18 fixed; #16 reopened |
 | The COM-heavy modules had no `SAFETY:` rationale. Each now states its threading contract. | Fixed |
 
 ## Known weaknesses, stated plainly

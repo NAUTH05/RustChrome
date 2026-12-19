@@ -39,10 +39,12 @@ None currently tracked.
    #4) are now closed; the generated release artifacts committed under
    `rel2/…rel9/` still bloat history and should move to GitHub Releases.
 
-## Resolved user-reported issues (0.2.5)
+## User-reported issues
 
-* **#16:** Linux now uses a client-side header bar with tabs and window controls.
-* **#18:** the setup-created shortcut uses a stable working directory; an
+* **#16 (reopened):** a client-side header bar was attempted but hid the tab
+  strip/new-tab control for some users, so it was reverted. A toolbar **New tab**
+  button now guarantees access; a custom title bar still needs a safe design.
+* **#18 (fixed):** the setup-created shortcut uses a stable working directory; an
   uninstall script removes both shortcut and install folder.
 
 ## Low

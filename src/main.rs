@@ -124,7 +124,6 @@ img, picture, video, canvas, svg, iframe { filter: invert(1) hue-rotate(180deg) 
 /// serves every theme and nothing here restyles during a switch.
 const CSS: &str = r#"
 window { background: @rc_bg; }
-window.background.csd { border-radius: 8px; }
 
 headerbar { background: @rc_header; border: none; box-shadow: none; min-height: 40px;
             padding: 0 2px 0 4px; }
@@ -698,9 +697,6 @@ impl App {
     fn build(app: &Application) -> Rc<Self> {
         let window = ApplicationWindow::new(app);
         window.set_title("New Tab - RustChrome");
-        // Client-side decorations: the tab strip lives in the header bar and
-        // the window buttons sit beside it, like Chrome (issue #16).
-        window.set_decorated(false);
         window.set_default_size(1280, if load_antifp() { 800 } else { 820 });
         window.set_icon_name(Some("web-browser"));
         if let Some(pb) = app_icon() {
@@ -728,6 +724,8 @@ impl App {
         // toolbar
         let toolbar = GtkBox::new(Orientation::Horizontal, 2);
         toolbar.set_widget_name("toolbar");
+        let new_tab_tool = icon_button("list-add-symbolic", "New tab");
+        new_tab_tool.set_widget_name("newtab-tool");
         let back = icon_button("go-previous-symbolic", "Back");
         let forward = icon_button("go-next-symbolic", "Forward");
         let reload = icon_button("view-refresh-symbolic", "Reload");
@@ -747,6 +745,7 @@ impl App {
         let menu_btn = icon_button("view-more-symbolic", "Customize and control RustChrome");
         menu_btn.set_widget_name("menu");
 
+        toolbar.pack_start(&new_tab_tool, false, false, 0);
         toolbar.pack_start(&back, false, false, 0);
         toolbar.pack_start(&forward, false, false, 0);
         toolbar.pack_start(&reload, false, false, 0);
@@ -818,7 +817,7 @@ impl App {
         header.set_show_close_button(true);
         header.set_custom_title(Some(&tabstrip));
         header.set_has_subtitle(false);
-        window.set_titlebar(Some(&header));
+        root.pack_start(&header, false, false, 0);
         root.pack_start(&toolbar, false, false, 0);
         root.pack_start(&bookmarksbar, false, false, 0);
         root.pack_start(&findbar, false, false, 0);
@@ -850,6 +849,7 @@ impl App {
         let zoom_now = resolve_zoom(&window);
         let css_provider = install_css(&window);
         let icon_btns = vec![
+            new_tab_tool.clone(),
             back.clone(),
             forward.clone(),
             reload.clone(),
@@ -894,7 +894,7 @@ impl App {
             zoom: Cell::new(zoom_now),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
-        me.wire(&new_tab_btn, &home, &menu_btn, &avatar, &find_close);
+        me.wire(&new_tab_btn, &new_tab_tool, &home, &menu_btn, &avatar, &find_close);
         me.apply_theme(&load_theme(), false);
         me.apply_ui_zoom(zoom_now);
         me.refresh_bookmarks_bar();
@@ -912,6 +912,7 @@ impl App {
     fn wire(
         self: &Rc<Self>,
         new_tab_btn: &Button,
+        new_tab_tool: &Button,
         home: &Button,
         menu_btn: &Button,
         avatar: &EventBox,
@@ -920,6 +921,12 @@ impl App {
         {
             let a = self.rc();
             new_tab_btn.connect_clicked(move |_| {
+                a.new_tab(NEW_TAB_PAGE);
+            });
+        }
+        {
+            let a = self.rc();
+            new_tab_tool.connect_clicked(move |_| {
                 a.new_tab(NEW_TAB_PAGE);
             });
         }
@@ -2787,12 +2794,6 @@ mod shell_tests {
 
         assert!(!html.contains("href=\"javascript:"));
         assert!(html.contains("class=u>javascript:alert(1)</td>"));
-    }
-
-    #[test]
-    fn client_side_decorations_are_styled() {
-        assert!(CSS.contains("window.background.csd"));
-        assert!(CSS.contains("headerbar button.titlebutton"));
     }
 
     /// The stylesheet must be parseable GTK CSS. Skipped when there is no display

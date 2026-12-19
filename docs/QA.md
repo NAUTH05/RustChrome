@@ -114,9 +114,9 @@ QA: https://github.com/RustChrome/RustChrome/actions/runs/50509938193 (Linux + W
 
 ### Fixes in 0.2.5 (development)
 
-- **#16 (Linux):** the GTK window now uses client-side decorations. The tab
-  strip is the header bar and the close/minimise/maximise buttons sit beside it,
-  so there is no separate system title bar.
+- **#16 (Linux):** the client-side-decoration attempt was reverted because it
+  hid the tab strip/new-tab control for some users. The system title bar is back
+  and a dedicated **New tab** button was added to the toolbar.
 - **#18 (Windows):** setup sets the Start Menu shortcut's working directory to a
   path that always exists, so deleting the app folder no longer makes Explorer
   open. `scripts/uninstall-windows.ps1` removes the shortcut and install folder.
