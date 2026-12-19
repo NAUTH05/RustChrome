@@ -736,13 +736,14 @@ impl App {
         let w = window.clone();
         drag.connect_button_press_event(move |d, ev| {
             let (x, y) = ev.position();
-            let (ox, oy) = d.window().map(|win| win.origin()).unwrap_or((0, 0));
-            w.begin_move_drag(
-                ev.button() as i32,
-                x as i32 + ox,
-                y as i32 + oy,
-                ev.time(),
-            );
+            let (ox, oy) = d
+                .window()
+                .map(|win| {
+                    let (x, y, _) = win.origin();
+                    (x, y)
+                })
+                .unwrap_or((0, 0));
+            w.begin_move_drag(ev.button() as i32, x as i32 + ox, y as i32 + oy, ev.time());
             gtk::glib::Propagation::Stop
         });
         let w = window.clone();
