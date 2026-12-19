@@ -209,6 +209,10 @@ impl App {
             return;
         }
         self.new_tab(None, true);
+        if store::Prefs::first_run() {
+            self.open_internal_page("setup");
+            store::Prefs::mark_setup_seen();
+        }
     }
 
     /// In `--smoke-test` mode write progress to a log next to the result file
@@ -642,6 +646,7 @@ impl App {
                 &store::userscript_dir().to_string_lossy(),
             ),
             "privacy" => rc_core::dashboard::dashboard_html(&self.build_dashboard()),
+            "setup" => rc_core::setup::setup_html(&self.prefs),
             _ => return,
         };
         let idx = self.active;
@@ -651,6 +656,7 @@ impl App {
         self.tabs[idx].title = match which {
             "bookmarks" => "Bookmarks",
             "extensions" => "Extensions",
+            "setup" => "Set up RustChrome",
             _ => "Privacy",
         }
         .to_string();

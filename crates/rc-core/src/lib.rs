@@ -7,6 +7,7 @@
 pub mod dashboard;
 pub mod features;
 pub mod privacy;
+pub mod setup;
 pub mod store;
 pub mod themes;
 

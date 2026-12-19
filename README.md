@@ -87,8 +87,9 @@ statistics". The only connections made are the pages you ask for.
 
 ### Install
 
-New users can start at the [landing page](site/index.html) or the
-[setup guide](docs/SETUP.md). Troubleshooting and known issues live in the
+New users can start at the [landing page](https://rustchrome.github.io/RustChrome/)
+or the [setup guide](docs/SETUP.md). The browser also opens a first-run
+setup tab automatically; reopen it from ⋮ → First-run setup. Troubleshooting and known issues live in the
 **[wiki](https://github.com/RustChrome/RustChrome/wiki)**.
 
 **Windows 10/11 — portable.** Download `rustchrome-0.2.5-x86_64-windows.zip` from

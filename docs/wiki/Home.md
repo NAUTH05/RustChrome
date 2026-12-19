@@ -13,6 +13,7 @@ Full release. Known limitations are still listed in [Known Issues](Known-Issues)
 | Page | What it covers |
 | --- | --- |
 | [Installation](Installation) | Download, verify, and set up on Linux or Windows |
+| [Landing page](https://rustchrome.github.io/RustChrome/) | Public new-user site |
 | [Setup guide](https://github.com/RustChrome/RustChrome/blob/development/docs/SETUP.md) | One-command installers and manual steps |
 | [Docs index](https://github.com/RustChrome/RustChrome/blob/development/docs/DOCS.md) | Every canonical doc and wiki page |
 | [Building](Building) | Build from source, dependencies, tests |

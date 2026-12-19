@@ -45,6 +45,8 @@ pub struct Prefs {
     pub zoom: f64,
     /// Clear the web data store when the window closes (Private Session).
     pub autoclear: bool,
+    /// The in-browser first-run setup page has been shown.
+    pub setup_seen: bool,
 }
 
 impl Default for Prefs {
@@ -63,6 +65,7 @@ impl Default for Prefs {
             find_case: false,
             zoom: 1.0,
             autoclear: true,
+            setup_seen: false,
         }
     }
 }
@@ -70,6 +73,21 @@ impl Default for Prefs {
 impl Prefs {
     pub fn path() -> PathBuf {
         data_dir().join("prefs.json")
+    }
+
+    /// True when no preferences file exists yet — the first-run setup page is
+    /// shown once, then normal startup proceeds.
+    pub fn first_run() -> bool {
+        !Self::load().setup_seen
+    }
+
+    /// Remember that the quick-start page was displayed.
+    pub fn mark_setup_seen() {
+        let mut p = Self::load();
+        if !p.setup_seen {
+            p.setup_seen = true;
+            let _ = p.save();
+        }
     }
 
     pub fn load() -> Self {

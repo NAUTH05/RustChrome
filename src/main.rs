@@ -27,6 +27,7 @@ const EXT_PAGE: &str = "about:rustchrome-extensions";
 
 const BOOKMARKS_PAGE: &str = "about:rustchrome-bookmarks";
 const PRIVACY_PAGE: &str = "about:rustchrome-privacy";
+const SETUP_PAGE: &str = "about:rustchrome-setup";
 
 /// RUSTCHROME_PROBE=<file>: load the probe page, dump its report, exit.
 /// Reported once, on the first finished load, so the QA workflow can measure
@@ -1120,6 +1121,15 @@ impl App {
             self.findbar.hide();
             return;
         }
+        if rc_core::store::Prefs::first_run() {
+            self.new_tab(SETUP_PAGE);
+            rc_core::store::Prefs::mark_setup_seen();
+            self.persist_session();
+            self.window.show_all();
+            self.progress.hide();
+            self.findbar.hide();
+            return;
+        }
         let prefs = rc_core::store::Prefs::load();
         let prev = rc_core::features::SessionState::load();
         if prefs.restore_session && rc_core::features::crashed(&prev) {
@@ -1492,6 +1502,12 @@ impl App {
         if url == PRIVACY_PAGE {
             tab.view.load_html(&self.privacy_html(), None);
             self.entry.set_text(PRIVACY_PAGE);
+            tab.view.grab_focus();
+            return;
+        }
+        if url == SETUP_PAGE {
+            tab.view.load_html(&rc_core::setup::setup_html(&rc_core::store::Prefs::load()), None);
+            self.entry.set_text(SETUP_PAGE);
             tab.view.grab_focus();
             return;
         }
@@ -2395,6 +2411,15 @@ impl App {
                 a.new_tab(NEW_TAB_PAGE);
             });
         }
+        let mi_setup = add("First-run setup");
+        {
+            let a = self.rc();
+            mi_setup.connect_activate(move |_| {
+                if let Some(t) = a.current_tab() {
+                    a.navigate(&t, SETUP_PAGE);
+                }
+            });
+        }
         let mi_reopen = add("Reopen closed tab");
         {
             let a = self.rc();
@@ -2575,6 +2600,7 @@ impl App {
         mi_quit.connect_activate(move |_| std::process::exit(0));
 
         menu.append(&mi_new);
+        menu.append(&mi_setup);
         menu.append(&mi_reopen);
         menu.append(&gtk::SeparatorMenuItem::new());
         menu.append(&mi_find);

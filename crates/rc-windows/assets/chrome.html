@@ -271,6 +271,7 @@
   <button class="item" data-act="zreset"><span>Reset zoom</span><span class="key" id="zoomlabel">(100%)</span></button>
   <div class="sep"></div>
   <button class="item" data-act="downloads-folder"><span>Downloads folder</span></button>
+  <button class="item" data-act="page-setup"><span>First-run setup</span></button>
   <button class="item" data-act="page-bookmarks"><span>Bookmarks</span></button>
   <button class="item" data-act="page-extensions"><span>Extensions</span></button>
   <button class="item" data-act="page-privacy"><span>Privacy</span></button>
@@ -730,6 +731,7 @@
     zout: () => post({ cmd: "zoom", value: -0.1 }),
     zreset: () => post({ cmd: "zoomreset" }),
     "downloads-folder": () => post({ cmd: "openfolder", which: "downloads" }),
+    "page-setup": () => post({ cmd: "page", which: "setup" }),
     "page-bookmarks": () => post({ cmd: "page", which: "bookmarks" }),
     "page-extensions": () => post({ cmd: "page", which: "extensions" }),
     "page-privacy": () => post({ cmd: "page", which: "privacy" }),
