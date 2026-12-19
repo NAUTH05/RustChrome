@@ -8,7 +8,7 @@ it turns out to be a false alarm.
 
 | Version | Supported |
 | --- | --- |
-| 0.2.x (beta) | yes — fixes land on `main` |
+| 0.2.x (beta) | yes — fixes land on `development`, then `main` at release |
 | 0.1.0 | no, superseded |
 
 Pre-release builds are beta software. They are not described as stable anywhere

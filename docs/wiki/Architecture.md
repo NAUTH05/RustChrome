@@ -1,12 +1,12 @@
 # Architecture
 
-Canonical: [`docs/ARCHITECTURE.md`](https://github.com/RustChrome/RustChrome/blob/main/docs/ARCHITECTURE.md).
+Canonical: [`docs/ARCHITECTURE.md`](https://github.com/RustChrome/RustChrome/blob/development/docs/ARCHITECTURE.md).
 
 Two shells over one shared core:
 
 * **`crates/rc-core`** — no GUI dependencies: omnibox rules, the preference store,
   bookmarks, session records, privacy payloads, tab-search ranking, site rules, the
-  dashboard renderer. 37 tests, runs in CI without a display server.
+  dashboard renderer. 47 tests, runs in CI without a display server.
 * **`src/main.rs`** — the GTK3 + WebKitGTK shell.
 * **`crates/rc-windows`** — the Win32 + WebView2 shell, including an HTML UI in its
   own WebView2 that talks to Rust over JSON messages.

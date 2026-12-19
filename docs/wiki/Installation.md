@@ -1,5 +1,8 @@
 # Installation
 
+Fastest path: [docs/SETUP.md](https://github.com/RustChrome/RustChrome/blob/development/docs/SETUP.md)
+has one-command installers for both platforms (with SHA-256 verification).
+
 ## Windows 10 / 11 (portable)
 
 1. Download `rustchrome-0.2.5-x86_64-windows.zip` from the

@@ -19,7 +19,7 @@ None currently tracked.
    omnibox actions, find-in-page and bookmarks are not yet exercised; expand the
    harness over time rather than letting it stay a three-click smoke test.
 
-3. Ship 0.2.3 (all work is verified on real runners).
+3. Publish 0.2.5 from `development` once QA is green.
 
 ## Medium
 
@@ -39,14 +39,22 @@ None currently tracked.
    #4) are now closed; the generated release artifacts committed under
    `rel2/…rel9/` still bloat history and should move to GitHub Releases.
 
+## Open user-reported issues
+
+* **#16 (enhancement):** Linux still uses the system title bar; a custom top bar
+  containing tabs and window controls is not implemented.
+* **#18 (bug, Windows 11):** a deleted app shortcut can still launch Windows
+  Explorer from the Start Menu. Needs reproduction and a fix in the Windows
+  shell or installer, not just a wiki note.
+
 ## Low
 
-9. Stale doc micro-claims (README binary size). The "37 tests" claim is now 45
-   and corrected in ARCHITECTURE.md.
+9. Stale doc micro-claims (README binary size). The old "37 tests" claim is
+   now 47 and corrected across the docs and wiki.
 
 ## Work in progress (0.2.3 themes)
 
-Implemented in `rc-core` (verified: 45 tests) and written in both shells. The
+Implemented in `rc-core` (verified: 47 tests) and written in both shells. The
 Linux shell (GTK) and Windows shell (`chrome.html`) wiring is **not yet
 compiled** in this sandbox — the sandbox lacks `webkit2gtk-4.0` (only 4.1 is
 present) and there is no Windows host. It must pass the real-runner qa.yml gates

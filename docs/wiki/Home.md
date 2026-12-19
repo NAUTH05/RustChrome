@@ -5,14 +5,16 @@ engine your system already has instead of shipping one: **GTK3 + WebKitGTK 4.1**
 Linux, **Win32 + WebView2** on Windows. MIT licensed, no telemetry, no accounts, no
 sync server, no history database.
 
-**Current version: 0.2.0 Beta** — [download](https://github.com/RustChrome/RustChrome/releases/latest).
+**Current development version: 0.2.5 (beta)** — [download](https://github.com/RustChrome/RustChrome/releases/latest).
 Beta software. Not labelled stable anywhere, and it has [known bugs](Known-Issues).
 
 ## Start here
 
 | Page | What it covers |
 | --- | --- |
-| [Installation](Installation) | Download, verify and run on Linux or Windows |
+| [Installation](Installation) | Download, verify, and set up on Linux or Windows |
+| [Setup guide](https://github.com/RustChrome/RustChrome/blob/development/docs/SETUP.md) | One-command installers and manual steps |
+| [Docs index](https://github.com/RustChrome/RustChrome/blob/development/docs/DOCS.md) | Every canonical doc and wiki page |
 | [Building](Building) | Build from source, dependencies, tests |
 | [Privacy](Privacy) | What the protections actually do, and what they do not |
 | [Known Issues](Known-Issues) | Every bug we know about, and everything untested |

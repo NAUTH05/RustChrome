@@ -5,7 +5,8 @@ RustChrome's attack surface, what has been changed, and what is still weak. It i
 written to be read by someone deciding whether to trust the project, not to look
 impressive.
 
-Reviewed against `main` after the 0.2.0 beta. Nothing here is a guarantee.
+Reviewed against the 0.2.5 work on `development` (PR #17 included). Nothing here
+is a guarantee.
 
 ## Threat model
 
@@ -47,6 +48,8 @@ Linux, InPrivate tabs on Windows with `ClearBrowsingDataAll` on exit.
 | Discarded HRESULTs on layout calls made an invisible UI look healthy. Failures are now counted (`BOUNDS_FAILURES`). Silent failure is a security property too: it hid the fact that a control never rendered. | Fixed |
 | Bridge callbacks dropped during re-entrancy were silent. Now counted (`DROPPED_MESSAGES`). | Fixed |
 | Two preference writers with different schemas could destroy settings, including anti-fingerprinting. Now one typed writer with tests. | Fixed |
+| Bookmark titles and URLs were interpolated into `about:rustchrome-bookmarks` HTML, allowing markup injection and `javascript:` links. Now escaped at render time and limited to absolute HTTP(S) links (PR #17), with regression tests. | Fixed in 0.2.5 |
+| Windows shortcut #18 and Linux custom title bar #16 remain open; see `TECHNICAL_DEBT.md`. | Open |
 | The COM-heavy modules had no `SAFETY:` rationale. Each now states its threading contract. | Fixed |
 
 ## Known weaknesses, stated plainly

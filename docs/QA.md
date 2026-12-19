@@ -107,6 +107,11 @@ Reported honestly. Nothing here is a roadmap promise.
 8. **Bookmarks are flat.** No folders in the UI, no drag and drop, no "save as"
    for export.
 
+### 0.2.5 runs
+
+CI: https://github.com/RustChrome/RustChrome/actions/runs/50507162313
+QA: https://github.com/RustChrome/RustChrome/actions/runs/50507165569
+
 ### Fixes in 0.2.5 (development)
 
 - **PR #17 (security):** bookmark titles/URLs are HTML-escaped on the internal
@@ -133,6 +138,8 @@ Reported honestly. Nothing here is a roadmap promise.
   blocker, and no blocked-request count is shown because none is available.
 * No Tor integration and no claim of anonymity. IP address is untouched.
 * No macOS or Android target.
+* No custom Linux title bar (open issue #16) and no fix yet for the deleted
+  Windows shortcut that opens Explorer (open issue #18).
 * No PDF viewer beyond what the engine renders inline.
 * Linux packaging is a tarball; no `.deb`, `.rpm`, Flatpak or AppImage is
   produced by CI.

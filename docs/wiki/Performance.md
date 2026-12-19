@@ -1,6 +1,6 @@
 # Performance
 
-Canonical: [`docs/PERFORMANCE.md`](https://github.com/RustChrome/RustChrome/blob/main/docs/PERFORMANCE.md).
+Canonical: [`docs/PERFORMANCE.md`](https://github.com/RustChrome/RustChrome/blob/development/docs/PERFORMANCE.md).
 
 Measured on GitHub runners, software rendering, whole process tree.
 

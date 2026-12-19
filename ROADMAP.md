@@ -25,6 +25,48 @@ Identity, no telemetry.
 * QA: format, clippy, tests, `cargo audit`, memory/CPU/startup measurement and a
   real-website compatibility run, on real Linux and Windows runners.
 
+## Shipped — 0.2.1 / 0.2.2
+
+* Permission-rule and preference-store fixes, audit follow-ups and the first
+  release-tagged artifacts. See `docs/releases/0.2.1.md` and `0.2.2.md`.
+
+## Shipped — 0.2.3 / 0.2.4
+
+* Six themes from one shared palette, per-site permission-rule enforcement on
+  Windows, an interactive GTK test harness and the privacy/security dependency
+  updates.
+* GronnFalk search preset and the Linux search-engine menu (#11, #14), false
+  "Frame load interrupted" error pages fixed (#12), Windows chrome layout/menu
+  fixes (#13, #15), and Linux media playback enabled.
+
+## Shipped — 0.2.5 (on `development`)
+
+* Bookmark titles and URLs are HTML-escaped on `about:rustchrome-bookmarks` and
+  only HTTP(S) links are clickable (PR #17).
+* One-command setup for Linux and Windows, a new-user landing page
+  (`site/index.html`) and a complete docs/wiki refresh.
+
+## Shipped — 0.2.1 / 0.2.2
+
+* Permission-rule and preference-store fixes, audit follow-ups and the first
+  release-tagged artifacts. See `docs/releases/0.2.1.md` and `0.2.2.md`.
+
+## Shipped — 0.2.3 / 0.2.4
+
+* Six themes from one shared palette, per-site permission-rule enforcement on
+  Windows, an interactive GTK test harness and the privacy/security dependency
+  updates.
+* GronnFalk search preset and the Linux search-engine menu (#11, #14), false
+  "Frame load interrupted" error pages fixed (#12), Windows chrome layout/menu
+  fixes (#13, #15), and Linux media playback enabled.
+
+## Shipped — 0.2.5 (on `development`)
+
+* Bookmark titles and URLs are HTML-escaped on `about:rustchrome-bookmarks` and
+  only HTTP(S) links are clickable (PR #17).
+* One-command setup for Linux and Windows, a new-user landing page
+  (`site/index.html`) and a complete docs/wiki refresh.
+
 ## Audit-driven work (after 0.2.0)
 
 Fixed: the Linux preference store rewrote `prefs.json` and destroyed settings on a

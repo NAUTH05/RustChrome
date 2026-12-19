@@ -4,7 +4,7 @@ Two browser shells over one shared core. The point of the split is that browser
 behaviour is written and tested once, and each platform only has to render it.
 
 ```
-                 crates/rc-core          (no GUI dependencies, 45 tests)
+                 crates/rc-core          (no GUI dependencies, 47 tests)
         omnibox rules · prefs store · bookmarks io · session records
         privacy payloads · tab-search ranking · site rules · dashboard
                     │                              │

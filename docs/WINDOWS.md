@@ -4,8 +4,8 @@ Windows build of RustChrome: a native Win32 window driving the Microsoft Edge
 WebView2 (Chromium) engine. The Linux GTK3/WebKitGTK build is unchanged and
 still lives in this repository's root package.
 
-Status: **foundation**. It compiles, launches and renders on Windows; treat it as
-a working browser shell under active development, not a finished product.
+Status: **beta (0.2.5)**. It compiles, launches and renders on Windows; treat it
+as a working browser shell under active development, not a finished product.
 
 ## Requirements
 
@@ -30,10 +30,12 @@ without a RustChrome release.
 
 ## Install (portable)
 
-1. Download `rustchrome-0.1.0-x86_64-windows.zip` from the CI artifacts (or a
-   release once one is published).
-2. Verify the SHA256 against the `.sha256` file next to it.
-3. Extract anywhere and run `rustchrome.exe`. No installer, no admin rights.
+1. Run `scripts\setup-windows.ps1` (or download
+   `rustchrome-0.2.5-x86_64-windows.zip` from the 0.2.5 release assets).
+2. Verify the SHA-256 against the `.sha256` file next to the zip; the setup
+   script does this for you.
+3. Extract anywhere and run `rustchrome.exe`. No admin rights.
+   See [SETUP.md](SETUP.md) for the one-command install and Start Menu shortcut.
 
 ## Build from source
 

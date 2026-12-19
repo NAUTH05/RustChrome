@@ -1,12 +1,12 @@
 # Contributing
 
-Canonical version: [`CONTRIBUTING.md`](https://github.com/RustChrome/RustChrome/blob/main/CONTRIBUTING.md).
+Canonical version: [`CONTRIBUTING.md`](https://github.com/RustChrome/RustChrome/blob/development/CONTRIBUTING.md).
 
 ## Before you write code
 
 * For anything larger than a bug fix, open an issue or a discussion first.
 * Read [Known Issues](Known-Issues) and
-  [`docs/PRIVACY.md`](https://github.com/RustChrome/RustChrome/blob/main/docs/PRIVACY.md).
+  [`docs/PRIVACY.md`](https://github.com/RustChrome/RustChrome/blob/development/docs/PRIVACY.md).
 
 ## Gates, none optional
 

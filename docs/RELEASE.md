@@ -2,7 +2,9 @@
 
 ## What a release is
 
-A git tag on `main` and a GitHub release built by CI from that commit. Source
+A git tag on a verified commit and a GitHub release built by CI from that commit.
+Work integrates on `development`; the release commit is promoted to `main` only
+when publishing. Source
 lives in the repository; binaries live only as release assets. Nothing generated
 is ever committed — `dist/`, `rel*/`, `dist_qa*/`, `fmt_out/` and `.wiki-work/`
 are ignored.
@@ -24,8 +26,8 @@ are ignored.
 6. **Draft.** `gh release create <tag> --draft --prerelease --notes-file …` with
    the four assets.
 7. **Confirm the tag target.** A draft targets a branch name, not a SHA. Make sure
-   `main` already points at the release commit before publishing, or the tag will
-   land on older code.
+   `main` points at the release commit before publishing, or the tag will land on
+   older code; keep `development` as the integration branch until then.
 8. **Publish** only on the maintainer's explicit approval.
 
 ## Verification that a download matches the source

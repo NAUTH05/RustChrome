@@ -1,7 +1,15 @@
 # Known issues
 
-The canonical list is [`docs/QA.md`](https://github.com/RustChrome/RustChrome/blob/main/docs/QA.md).
-This page is the short version for 0.2.0 Beta.
+The canonical list is [`docs/QA.md`](https://github.com/RustChrome/RustChrome/blob/development/docs/QA.md).
+This page is the short version for 0.2.5 beta. The canonical list is
+[`docs/QA.md`](https://github.com/RustChrome/RustChrome/blob/development/docs/QA.md).
+
+## New in 0.2.5
+
+* Fixed: bookmark titles and URLs can no longer inject markup into the internal
+  bookmarks page, and non-HTTP(S) URLs are not clickable (PR #17).
+* Open: #16 (Linux custom title bar) and #18 (deleted Windows shortcut opens
+  Explorer).
 
 ## Bugs
 

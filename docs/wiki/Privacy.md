@@ -1,6 +1,6 @@
 # Privacy
 
-Summary of [`docs/PRIVACY.md`](https://github.com/RustChrome/RustChrome/blob/main/docs/PRIVACY.md),
+Summary of [`docs/PRIVACY.md`](https://github.com/RustChrome/RustChrome/blob/development/docs/PRIVACY.md),
 which is the canonical document.
 
 ## What the browser does

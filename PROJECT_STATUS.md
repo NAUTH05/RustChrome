@@ -1,20 +1,21 @@
 # Project Status
 
-Last verified: 2026-11-27 (HEAD `d9f2923`, branch `main`; working tree now has
-the 0.2.3 changes staged locally on top).
+Last verified: 2026-12-19 (HEAD `e77e29a`, branch `development`; working tree clean).
+Previous verified snapshot: 2026-11-27 on `main` at `d9f2923`.
 
 This file records the *verified* state of the repo on each steward session. It is
 updated when reality changes, not when opinions do.
 
 ## Version and layout
 
-* In progress: **0.2.3** (themes). Version bumped in the workspace and both
-  crates; the theme feature is implemented on both shells.
+* Current: **0.2.5** on `development`. Version bumped in the workspace, both
+  crates, `Cargo.lock` and CI artifact names. Includes the PR #17 bookmarks-page
+  security fix, new-user setup scripts and a landing page.
 * Workspace: root package is the Linux shell; members `crates/rc-core`,
   `crates/rc-windows`.
 * `src/main.rs` — Linux shell (GTK3 + WebKitGTK).
 * `crates/rc-windows/` — Windows shell (Win32 + WebView2).
-* `crates/rc-core/` — shared core, no GUI deps, 45 tests.
+* `crates/rc-core/` — shared core, no GUI deps, 47 tests.
 
 ## Privacy posture (as documented and observed)
 
@@ -32,10 +33,11 @@ The project correctly documents this is not anonymity and does not hide IPs.
   accent contrast, historic-colour preservation, Windows chrome variable
   mapping).
 * CI runs fmt / clippy / test / audit / build on real Linux and Windows
-  runners; **all four jobs (CI Linux, CI Windows, QA Linux, QA Windows) pass on
-  `main` (2026-11-27)**. The interactive harness (`clicking_buttons...`) and the
+  runners; **all four jobs (CI Linux, CI Windows, QA Linux, QA Windows) on
+  `development` for 0.2.5; CI run 50507162313 passed both platform jobs,
+  QA run 50507165569 is tracked in Actions**. The interactive harness (`clicking_buttons...`) and the
   per-theme GTK stylesheet parse test both ran and passed under xvfb on the QA
-  runner. `rc-core` suite passes on both platforms (45 tests).
+  runner. `rc-core` suite passes on both platforms (47 tests).
 
 ## 0.2.3 — themes (DONE and verified on real runners)
 

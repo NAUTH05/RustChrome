@@ -16,7 +16,14 @@ seconds, then sample over a fixed window:
 * startup as logged by the browser itself, from process start to the first
   completed load (`startup_ms`).
 
-## 0.2.0 beta
+## 0.2.5 (`development`)
+
+The 0.2.5 change set is UI/security/setup only; no engine or measurement-path
+change. Fresh CI measurements from the 0.2.5 run are attached to the QA workflow
+artifacts (`measure-linux.txt`, `measure-windows.txt`). The baseline below still
+describes the runner conditions and should be read with the caveats unchanged.
+
+## 0.2.0 beta (baseline)
 
 | Linux (ubuntu-22.04) | Windows (windows-2022) |
 | --- | --- |
