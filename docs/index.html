@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustChrome — a fast, private browser</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+         background: #f7f8fa; color: #202124; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #16181c; color: #e8eaed; }
+    .card { background: #202124 !important; }
+    code, pre { background: #2a2c30 !important; }
+  }
+  header, main, footer { max-width: 880px; margin: 0 auto; padding: 0 20px; }
+  header { padding-top: 56px; text-align: center; }
+  .logo { font-size: 44px; font-weight: 700; letter-spacing: -1px; }
+  .logo span { color: #e8833a; }
+  .tagline { font-size: 19px; opacity: .8; }
+  .actions { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin: 28px 0; }
+  a.button { padding: 11px 20px; border-radius: 8px; background: #1a73e8; color: #fff;
+             text-decoration: none; font-weight: 600; }
+  a.button.secondary { background: #5f6368; }
+  .card { background: #fff; border-radius: 12px; padding: 20px 24px; margin: 18px 0;
+          box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  h2 { font-size: 21px; margin-top: 0; }
+  code, pre { background: #eef0f3; padding: 2px 5px; border-radius: 4px; }
+  pre { padding: 12px 14px; overflow-x: auto; }
+  li { margin: 6px 0; }
+  footer { text-align: center; padding: 36px 20px 60px; opacity: .7; font-size: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Rust<span>Chrome</span></div>
+  <p class="tagline">A small, privacy-first browser written in Rust.<br>
+     No telemetry. No accounts. No sync servers. MIT licensed.</p>
+  <div class="actions">
+    <a class="button" href="https://github.com/RustChrome/RustChrome/releases/tag/v0.2.5">Download 0.2.5</a>
+    <a class="button secondary" href="https://github.com/RustChrome/RustChrome">Source on GitHub</a>
+  </div>
+</header>
+
+<main>
+  <div class="card">
+    <h2>Set up in one command</h2>
+    <p><strong>Linux (x86_64)</strong> — installs the verified 0.2.5 tarball and a desktop entry:</p>
+    <pre>curl -fsSL https://raw.githubusercontent.com/RustChrome/RustChrome/development/scripts/setup-linux.sh | bash</pre>
+    <p><strong>Windows (x64)</strong> — in PowerShell, verifies and installs the portable zip:</p>
+    <pre>irm https://raw.githubusercontent.com/RustChrome/RustChrome/development/scripts/setup-windows.ps1 | iex</pre>
+    <p>Full guide: <a href="https://github.com/RustChrome/RustChrome/blob/development/docs/SETUP.md">docs/SETUP.md</a>.</p>
+  </div>
+
+  <div class="card">
+    <h2>What you get</h2>
+    <ul>
+      <li>Tabs, omnibox, bookmarks and a familiar toolbar</li>
+      <li>Platform engine: WebKitGTK on Linux, WebView2 on Windows</li>
+      <li>Themes, per-tab zoom, find in page, session restore</li>
+      <li>Choice of search engines — including GronnFalk</li>
+      <li>Small binary, no background services</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>What's new in 0.2.5</h2>
+    <p>The bookmarks page now escapes untrusted titles and URLs and only links to
+       HTTP(S) addresses — a security fix from PR #17. New installers and this
+       landing page make first-run setup simple.</p>
+    <p><a href="https://github.com/RustChrome/RustChrome/blob/development/docs/releases/0.2.5.md">Release notes</a> ·
+       <a href="https://github.com/RustChrome/RustChrome/blob/development/docs/PRIVACY.md">Privacy, honestly</a> ·
+       <a href="https://github.com/RustChrome/RustChrome/blob/development/docs/QA.md">Known issues</a></p>
+  </div>
+</main>
+<footer>RustChrome · MIT · Built with Rust</footer>
+</body>
+</html>
