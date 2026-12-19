@@ -39,13 +39,11 @@ None currently tracked.
    #4) are now closed; the generated release artifacts committed under
    `rel2/…rel9/` still bloat history and should move to GitHub Releases.
 
-## Open user-reported issues
+## Resolved user-reported issues (0.2.5)
 
-* **#16 (enhancement):** Linux still uses the system title bar; a custom top bar
-  containing tabs and window controls is not implemented.
-* **#18 (bug, Windows 11):** a deleted app shortcut can still launch Windows
-  Explorer from the Start Menu. Needs reproduction and a fix in the Windows
-  shell or installer, not just a wiki note.
+* **#16:** Linux now uses a client-side header bar with tabs and window controls.
+* **#18:** the setup-created shortcut uses a stable working directory; an
+  uninstall script removes both shortcut and install folder.
 
 ## Low
 

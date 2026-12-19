@@ -27,7 +27,8 @@ irm https://raw.githubusercontent.com/RustChrome/RustChrome/development/scripts/
 
 Or, from a checkout: `powershell -ExecutionPolicy Bypass -File scripts\setup-windows.ps1`.
 The portable zip is verified with SHA-256 and extracted to
-`%LOCALAPPDATA%\RustChrome`; a Start Menu shortcut is created. The Microsoft Edge
+`%LOCALAPPDATA%\RustChrome`; a Start Menu shortcut is created with a stable working
+directory. Remove both with [`scripts/uninstall-windows.ps1`](scripts/uninstall-windows.ps1). The Microsoft Edge
 WebView2 Runtime is required (built into Windows 11 and current Windows 10).
 
 ## From source

@@ -114,6 +114,13 @@ QA: https://github.com/RustChrome/RustChrome/actions/runs/50507165569
 
 ### Fixes in 0.2.5 (development)
 
+- **#16 (Linux):** the GTK window now uses client-side decorations. The tab
+  strip is the header bar and the close/minimise/maximise buttons sit beside it,
+  so there is no separate system title bar.
+- **#18 (Windows):** setup sets the Start Menu shortcut's working directory to a
+  path that always exists, so deleting the app folder no longer makes Explorer
+  open. `scripts/uninstall-windows.ps1` removes the shortcut and install folder.
+
 - **PR #17 (security):** bookmark titles/URLs are HTML-escaped on the internal
   bookmarks page and only HTTP(S) links are clickable; `javascript:` and other
   schemes render as inert text. Regression tests added.
@@ -138,8 +145,6 @@ QA: https://github.com/RustChrome/RustChrome/actions/runs/50507165569
   blocker, and no blocked-request count is shown because none is available.
 * No Tor integration and no claim of anonymity. IP address is untouched.
 * No macOS or Android target.
-* No custom Linux title bar (open issue #16) and no fix yet for the deleted
-  Windows shortcut that opens Explorer (open issue #18).
 * No PDF viewer beyond what the engine renders inline.
 * Linux packaging is a tarball; no `.deb`, `.rpm`, Flatpak or AppImage is
   produced by CI.

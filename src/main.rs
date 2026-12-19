@@ -123,6 +123,7 @@ img, picture, video, canvas, svg, iframe { filter: invert(1) hue-rotate(180deg) 
 /// serves every theme and nothing here restyles during a switch.
 const CSS: &str = r#"
 window { background: @rc_bg; }
+window.background.csd { border-radius: 8px; }
 
 headerbar { background: @rc_header; border: none; box-shadow: none; min-height: 40px;
             padding: 0 2px 0 4px; }
@@ -696,6 +697,9 @@ impl App {
     fn build(app: &Application) -> Rc<Self> {
         let window = ApplicationWindow::new(app);
         window.set_title("New Tab - RustChrome");
+        // Client-side decorations: the tab strip lives in the header bar and
+        // the window buttons sit beside it, like Chrome (issue #16).
+        window.set_decorated(false);
         window.set_default_size(1280, if load_antifp() { 800 } else { 820 });
         window.set_icon_name(Some("web-browser"));
         if let Some(pb) = app_icon() {
@@ -813,7 +817,7 @@ impl App {
         header.set_show_close_button(true);
         header.set_custom_title(Some(&tabstrip));
         header.set_has_subtitle(false);
-        root.pack_start(&header, false, false, 0);
+        window.set_titlebar(Some(&header));
         root.pack_start(&toolbar, false, false, 0);
         root.pack_start(&bookmarksbar, false, false, 0);
         root.pack_start(&findbar, false, false, 0);
@@ -2754,6 +2758,12 @@ mod shell_tests {
 
         assert!(!html.contains("href=\"javascript:"));
         assert!(html.contains("class=u>javascript:alert(1)</td>"));
+    }
+
+    #[test]
+    fn client_side_decorations_are_styled() {
+        assert!(CSS.contains("window.background.csd"));
+        assert!(CSS.contains("headerbar button.titlebutton"));
     }
 
     /// The stylesheet must be parseable GTK CSS. Skipped when there is no display

@@ -21,7 +21,13 @@ $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\RustCh
 $shell = New-Object -ComObject WScript.Shell
 $link = $shell.CreateShortcut($shortcut)
 $link.TargetPath = $exe
+# Keep the working directory somewhere that always exists. If the app folder is
+# deleted, a shortcut whose working directory points at it makes Windows open
+# Explorer instead of failing cleanly (issue #18).
+$link.WorkingDirectory = $env:WINDIR
+$link.IconLocation = "$exe,0"
 $link.Save()
 
 Write-Host "RustChrome $Version installed to $Dest"
 Write-Host "Start Menu shortcut: $shortcut"
+Write-Host "To remove both the shortcut and the app folder, run scripts\\uninstall-windows.ps1"

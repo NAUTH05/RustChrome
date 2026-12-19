@@ -35,7 +35,8 @@ without a RustChrome release.
 2. Verify the SHA-256 against the `.sha256` file next to the zip; the setup
    script does this for you.
 3. Extract anywhere and run `rustchrome.exe`. No admin rights.
-   See [SETUP.md](SETUP.md) for the one-command install and Start Menu shortcut.
+   See [SETUP.md](SETUP.md) for the one-command install and Start Menu shortcut;
+   use `scripts\uninstall-windows.ps1` to remove both.
 
 ## Build from source
 

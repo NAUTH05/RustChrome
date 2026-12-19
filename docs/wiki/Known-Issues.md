@@ -8,8 +8,8 @@ This page is the short version for 0.2.5 beta. The canonical list is
 
 * Fixed: bookmark titles and URLs can no longer inject markup into the internal
   bookmarks page, and non-HTTP(S) URLs are not clickable (PR #17).
-* Open: #16 (Linux custom title bar) and #18 (deleted Windows shortcut opens
-  Explorer).
+* Fixed: #16 (Linux custom title bar) and #18 (deleted Windows shortcut opens
+  Explorer) in 0.2.5.
 
 ## Bugs
 
