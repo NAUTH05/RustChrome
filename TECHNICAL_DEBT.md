@@ -41,9 +41,8 @@ None currently tracked.
 
 ## User-reported issues
 
-* **#16 (reopened):** a client-side header bar was attempted but hid the tab
-  strip/new-tab control for some users, so it was reverted. A toolbar **New tab**
-  button now guarantees access; a custom title bar still needs a safe design.
+* **#16 (fixed):** the custom top bar is the client-side strip itself, with tabs,
+  a new-tab button and window controls; a toolbar **New tab** button is a fallback.
 * **#18 (fixed):** the setup-created shortcut uses a stable working directory; an
   uninstall script removes both shortcut and install folder.
 

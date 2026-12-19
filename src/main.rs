@@ -130,7 +130,10 @@ headerbar { background: @rc_header; border: none; box-shadow: none; min-height: 
 headerbar button.titlebutton { background: transparent; border: none; box-shadow: none;
             min-width: 24px; min-height: 24px; padding: 2px; margin: 0 2px; color: @rc_tab; }
 headerbar button.titlebutton:hover { background: @rc_header_hover; border-radius: 999px; color: @rc_fg; }
-#tabstrip { background: transparent; padding: 4px 0 0 0; }
+#tabstrip { background: @rc_header; min-height: 40px; padding: 4px 4px 0 4px; }
+#tabstrip button.winctl { background: transparent; border: none; box-shadow: none;
+            min-width: 24px; min-height: 24px; padding: 2px; margin: 0 2px; color: @rc_tab; }
+#tabstrip button.winctl:hover { background: @rc_header_hover; border-radius: 999px; color: @rc_fg; }
 .tab { background: transparent; border-radius: 8px 8px 0 0; padding: 0 6px 0 12px;
        margin: 0 2px 0 0; color: @rc_tab; min-height: 34px; }
 .tab:hover { background: @rc_tab_hover; }
@@ -698,6 +701,9 @@ impl App {
         let window = ApplicationWindow::new(app);
         window.set_title("New Tab - RustChrome");
         window.set_default_size(1280, if load_antifp() { 800 } else { 820 });
+        // One Chrome-like top bar: tabs and window controls live in the client
+        // area, so there is no separate system title bar (issue #16).
+        window.set_decorated(false);
         window.set_icon_name(Some("web-browser"));
         if let Some(pb) = app_icon() {
             window.set_icon(Some(&pb));
@@ -717,9 +723,40 @@ impl App {
         new_tab_btn.set_tooltip_text(Some("New tab (Ctrl+T)"));
         tabstrip.pack_start(&new_tab_btn, false, false, 0);
         // Absorb all slack at the far end so tabs stay packed next to "+".
-        let strip_spacer = GtkBox::new(Orientation::Horizontal, 0);
-        strip_spacer.set_hexpand(true);
-        tabstrip.pack_end(&strip_spacer, true, true, 0);
+        let drag = gtk::EventBox::new();
+        drag.set_hexpand(true);
+        tabstrip.pack_end(&drag, true, true, 0);
+        let min_btn = icon_button("window-minimize-symbolic", "Minimize");
+        let max_btn = icon_button("window-maximize-symbolic", "Maximize");
+        let close_btn = icon_button("window-close-symbolic", "Close");
+        for b in [&min_btn, &max_btn, &close_btn] {
+            b.set_widget_name("winctl");
+            tabstrip.pack_end(b, false, false, 0);
+        }
+        let w = window.clone();
+        drag.connect_button_press_event(move |_, ev| {
+            w.begin_move_drag(
+                ev.button(),
+                ev.x_root() as i32,
+                ev.y_root() as i32,
+                ev.time(),
+            );
+            gtk::glib::Propagation::Stop
+        });
+        let w = window.clone();
+        min_btn.connect_clicked(move |_| w.iconify());
+        let w = window.clone();
+        max_btn.connect_clicked(move |_| {
+            if w.is_maximized() {
+                w.unmaximize();
+            } else {
+                w.maximize();
+            }
+        });
+        let w = window.clone();
+        close_btn.connect_clicked(move |_| {
+            w.close();
+        });
 
         // toolbar
         let toolbar = GtkBox::new(Orientation::Horizontal, 2);
@@ -813,11 +850,7 @@ impl App {
         stack.set_hexpand(true);
         stack.set_vexpand(true);
 
-        let header = gtk::HeaderBar::new();
-        header.set_show_close_button(true);
-        header.set_custom_title(Some(&tabstrip));
-        header.set_has_subtitle(false);
-        root.pack_start(&header, false, false, 0);
+        root.pack_start(&tabstrip, false, false, 0);
         root.pack_start(&toolbar, false, false, 0);
         root.pack_start(&bookmarksbar, false, false, 0);
         root.pack_start(&findbar, false, false, 0);
