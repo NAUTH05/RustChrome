@@ -1506,7 +1506,10 @@ impl App {
             return;
         }
         if url == SETUP_PAGE {
-            tab.view.load_html(&rc_core::setup::setup_html(&rc_core::store::Prefs::load()), None);
+            tab.view.load_html(
+                &rc_core::setup::setup_html(&rc_core::store::Prefs::load()),
+                None,
+            );
             self.entry.set_text(SETUP_PAGE);
             tab.view.grab_focus();
             return;
