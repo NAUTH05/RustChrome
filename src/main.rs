@@ -300,6 +300,56 @@ fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn safe_bookmark_href(url: &str) -> Option<&str> {
+    let (scheme, remainder) = url.split_once(':')?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || !remainder.starts_with("//")
+    {
+        return None;
+    }
+
+    let authority = remainder[2..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    (!authority.is_empty()).then_some(url)
+}
+
+fn render_bookmarks_html(bookmarks: &[Bookmark]) -> String {
+    let mut rows = String::new();
+    for bookmark in bookmarks {
+        let title = html_escape(&bookmark.title);
+        let url = html_escape(&bookmark.url);
+        if let Some(href) = safe_bookmark_href(&bookmark.url) {
+            rows.push_str(&format!(
+                "<tr><td><a href=\"{}\">{}</a></td><td class=u>{}</td></tr>",
+                html_escape(href),
+                title,
+                url
+            ));
+        } else {
+            rows.push_str(&format!(
+                "<tr><td>{}</td><td class=u>{}</td></tr>",
+                title, url
+            ));
+        }
+    }
+    if bookmarks.is_empty() {
+        rows.push_str("<tr><td colspan=2 class=empty>No bookmarks yet — hit the star in the toolbar.</td></tr>");
+    }
+    format!(
+        "<!doctype html><html><head><meta charset='utf-8'><title>Bookmarks</title><style>\
+         body{{font-family:system-ui,sans-serif;margin:40px;max-width:880px;background:#fff;color:#202124}}\
+         h1{{font-weight:400;font-size:24px;margin:0 0 20px}}table{{border-collapse:collapse;width:100%;font-size:14px}}\
+         td,th{{text-align:left;padding:10px 8px;border-bottom:1px solid #e8eaed}}\
+         a{{color:#1a73e8;text-decoration:none}}a:hover{{text-decoration:underline}}\
+         .u{{color:#5f6368;font-size:12px;font-family:monospace}}.empty{{color:#80868b}}\
+         </style></head><body><h1>Bookmarks</h1>\
+         <table><tr><th>Name</th><th>URL</th></tr>{}</table></body></html>",
+        rows
+    )
+}
+
 /// New-tab page in the right palette without needing a page-wide CSS filter.
 /// The light theme returns the template untouched (so nothing restyles on
 /// upgrade); every other theme substitutes its palette colours into the same
@@ -1618,27 +1668,7 @@ impl App {
 
     fn bookmarks_html(&self) -> String {
         let bm = self.bookmarks.borrow().clone();
-        let mut rows = String::new();
-        for b in &bm {
-            rows.push_str(&format!(
-                "<tr><td><a href=\"{}\">{}</a></td><td class=u>{}</td></tr>",
-                b.url, b.title, b.url
-            ));
-        }
-        if bm.is_empty() {
-            rows.push_str("<tr><td colspan=2 class=empty>No bookmarks yet — hit the star in the toolbar.</td></tr>");
-        }
-        format!(
-            "<!doctype html><html><head><meta charset='utf-8'><title>Bookmarks</title><style>\
-             body{{font-family:system-ui,sans-serif;margin:40px;max-width:880px;background:#fff;color:#202124}}\
-             h1{{font-weight:400;font-size:24px;margin:0 0 20px}}table{{border-collapse:collapse;width:100%;font-size:14px}}\
-             td,th{{text-align:left;padding:10px 8px;border-bottom:1px solid #e8eaed}}\
-             a{{color:#1a73e8;text-decoration:none}}a:hover{{text-decoration:underline}}\
-             .u{{color:#5f6368;font-size:12px;font-family:monospace}}.empty{{color:#80868b}}\
-             </style></head><body><h1>Bookmarks</h1>\
-             <table><tr><th>Name</th><th>URL</th></tr>{}</table></body></html>",
-            rows
-        )
+        render_bookmarks_html(&bm)
     }
 
     /// Mirror the open tabs into the shared session file so a crash can be
@@ -2701,6 +2731,29 @@ mod shell_tests {
         ] {
             assert!(CSS.contains(selector), "stylesheet lost `{selector}`");
         }
+    }
+
+    #[test]
+    fn bookmark_html_keeps_untrusted_markup_inert() {
+        let html = render_bookmarks_html(&[Bookmark {
+            title: r#"<img src=x onerror="alert(1)"> & title"#.into(),
+            url: r#"https://example.test/"><img src=x>"#.into(),
+        }]);
+
+        assert!(html.contains("&lt;img src=x onerror=&quot;alert(1)&quot;&gt; &amp; title"));
+        assert!(html.contains("href=\"https://example.test/&quot;&gt;&lt;img src=x&gt;\""));
+        assert!(!html.contains("<img"));
+    }
+
+    #[test]
+    fn bookmark_html_does_not_link_unsafe_schemes() {
+        let html = render_bookmarks_html(&[Bookmark {
+            title: "Unsafe".into(),
+            url: "javascript:alert(1)".into(),
+        }]);
+
+        assert!(!html.contains("href=\"javascript:"));
+        assert!(html.contains("class=u>javascript:alert(1)</td>"));
     }
 
     /// The stylesheet must be parseable GTK CSS. Skipped when there is no display
