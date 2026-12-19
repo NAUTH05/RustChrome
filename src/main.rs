@@ -734,11 +734,13 @@ impl App {
             tabstrip.pack_end(b, false, false, 0);
         }
         let w = window.clone();
-        drag.connect_button_press_event(move |_, ev| {
+        drag.connect_button_press_event(move |d, ev| {
+            let (x, y) = ev.position();
+            let (ox, oy) = d.window().map(|win| win.origin()).unwrap_or((0, 0));
             w.begin_move_drag(
-                ev.button(),
-                ev.x_root() as i32,
-                ev.y_root() as i32,
+                ev.button() as i32,
+                x as i32 + ox,
+                y as i32 + oy,
                 ev.time(),
             );
             gtk::glib::Propagation::Stop
@@ -927,7 +929,14 @@ impl App {
             zoom: Cell::new(zoom_now),
         });
         *me.me.borrow_mut() = Rc::downgrade(&me);
-        me.wire(&new_tab_btn, &new_tab_tool, &home, &menu_btn, &avatar, &find_close);
+        me.wire(
+            &new_tab_btn,
+            &new_tab_tool,
+            &home,
+            &menu_btn,
+            &avatar,
+            &find_close,
+        );
         me.apply_theme(&load_theme(), false);
         me.apply_ui_zoom(zoom_now);
         me.refresh_bookmarks_bar();
