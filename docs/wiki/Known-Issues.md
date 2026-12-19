@@ -8,8 +8,8 @@ This page is the short version for 0.2.5 beta. The canonical list is
 
 * Fixed: bookmark titles and URLs can no longer inject markup into the internal
   bookmarks page, and non-HTTP(S) URLs are not clickable (PR #17).
-* Fixed: #16 (one custom top bar with tabs, window controls and a visible New
-  tab button) and #18 (deleted Windows shortcut opens Explorer).
+* Fixed: #16 (visible New tab controls; system window controls unchanged) and
+  #18 (deleted Windows shortcut opens Explorer).
 
 ## Bugs
 

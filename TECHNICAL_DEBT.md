@@ -41,8 +41,8 @@ None currently tracked.
 
 ## User-reported issues
 
-* **#16 (fixed):** the custom top bar is the client-side strip itself, with tabs,
-  a new-tab button and window controls; a toolbar **New tab** button is a fallback.
+* **#16 (fixed):** system title bar/window controls are unchanged; the tab strip
+  and toolbar both expose a New tab button.
 * **#18 (fixed):** the setup-created shortcut uses a stable working directory; an
   uninstall script removes both shortcut and install folder.
 

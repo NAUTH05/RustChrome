@@ -114,9 +114,9 @@ QA: https://github.com/RustChrome/RustChrome/actions/runs/50512636477 (Linux + W
 
 ### Fixes in 0.2.5 (development)
 
-- **#16 (Linux):** the top bar is now one draggable client-side strip containing
-  tabs, the new-tab button and minimise/maximise/close controls — no separate
-  system title bar. A toolbar **New tab** button remains as a visible fallback.
+- **#16 (Linux):** the system title bar and its window controls are unchanged;
+  a dedicated toolbar **New tab** button and a clear tab-strip **+** ensure new
+  tabs are always reachable. The setup page was redesigned.
 - **#18 (Windows):** setup sets the Start Menu shortcut's working directory to a
   path that always exists, so deleting the app folder no longer makes Explorer
   open. `scripts/uninstall-windows.ps1` removes the shortcut and install folder.
