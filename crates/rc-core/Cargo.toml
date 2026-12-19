@@ -1,6 +1,6 @@
 [package]
 name = "rc-core"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 license = "MIT"
 description = "Platform-neutral core for RustChrome: URL handling, stores, data-directory policy."

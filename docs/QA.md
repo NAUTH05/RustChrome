@@ -107,6 +107,14 @@ Reported honestly. Nothing here is a roadmap promise.
 8. **Bookmarks are flat.** No folders in the UI, no drag and drop, no "save as"
    for export.
 
+### Fixes in 0.2.5 (development)
+
+- **PR #17 (security):** bookmark titles/URLs are HTML-escaped on the internal
+  bookmarks page and only HTTP(S) links are clickable; `javascript:` and other
+  schemes render as inert text. Regression tests added.
+- New-user setup scripts and landing page added (`scripts/setup-*.{sh,ps1}`,
+  `site/index.html`, `docs/SETUP.md`).
+
 ### Fixes prepared for 0.2.4 (local, not published)
 
 - **#11 (enhancement):** Added GronnFalk as a built-in search engine preset in `rc-core` (shared by Windows shell); the Linux shell now reads `prefs.engine`, gets a **Search engine** menu, and builds its new-tab form from the active engine template.

@@ -20,7 +20,7 @@ on:
 
 env:
   # Single source of truth for artifact names; keep in step with Cargo.toml.
-  VERSION: "0.2.4"
+  VERSION: "0.2.5"
 
 jobs:
   linux:

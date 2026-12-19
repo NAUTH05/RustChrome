@@ -577,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "rc-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "serde",
  "serde_json",
@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "rustchrome"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "gtk",
  "rc-core",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "rustchrome-win"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "embed-resource",
  "rc-core",

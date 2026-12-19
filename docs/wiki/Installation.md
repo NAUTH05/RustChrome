@@ -2,7 +2,7 @@
 
 ## Windows 10 / 11 (portable)
 
-1. Download `rustchrome-0.2.0-x86_64-windows.zip` from the
+1. Download `rustchrome-0.2.5-x86_64-windows.zip` from the
    [release](https://github.com/RustChrome/RustChrome/releases/latest).
 2. Verify it (below).
 3. Unzip anywhere and run `rustchrome.exe`.
@@ -18,9 +18,9 @@ Evergreen bootstrapper.
 ## Linux x86_64
 
 ```bash
-sha256sum -c rustchrome-0.2.0-x86_64-linux.tar.gz.sha256
-tar xzf rustchrome-0.2.0-x86_64-linux.tar.gz
-cd rustchrome-0.2.0-x86_64-linux
+sha256sum -c rustchrome-0.2.5-x86_64-linux.tar.gz.sha256
+tar xzf rustchrome-0.2.5-x86_64-linux.tar.gz
+cd rustchrome-0.2.5-x86_64-linux
 ./rustchrome
 ```
 
@@ -40,11 +40,11 @@ There is no `.deb`, `.rpm`, Flatpak or AppImage yet. It is a tarball.
 ## Verify the download
 
 ```bash
-sha256sum -c rustchrome-0.2.0-x86_64-linux.tar.gz.sha256
+sha256sum -c rustchrome-0.2.5-x86_64-linux.tar.gz.sha256
 ```
 
 ```powershell
-(Get-FileHash .\rustchrome-0.2.0-x86_64-windows.zip -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\rustchrome-0.2.5-x86_64-windows.zip -Algorithm SHA256).Hash.ToLower()
 # compare with the first field of the .sha256 file next to it
 ```
 

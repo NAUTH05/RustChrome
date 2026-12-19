@@ -87,23 +87,27 @@ statistics". The only connections made are the pages you ask for.
 
 ### Install
 
-Step-by-step guides, troubleshooting and the known-issues list live in the
+New users can start at the [landing page](site/index.html) or the
+[setup guide](docs/SETUP.md). Troubleshooting and known issues live in the
 **[wiki](https://github.com/RustChrome/RustChrome/wiki)**.
 
-**Windows 10/11 — portable.** CI builds `rustchrome-0.1.0-x86_64-windows.zip` on
-every push; it is in the run's artifacts, and no public release is published yet.
-Unzip anywhere and run `rustchrome.exe` — nothing is installed and nothing is
-written to the registry. The Microsoft Edge WebView2 Runtime is required: it ships
-with Windows 11 and current Windows 10, otherwise Microsoft's Evergreen bootstrapper
-installs it for free. The build links a static C runtime, so no Visual C++
-redistributable is needed. Build steps and limitations: [`docs/WINDOWS.md`](docs/WINDOWS.md).
+**Windows 10/11 — portable.** Download `rustchrome-0.2.5-x86_64-windows.zip` from
+the [releases page](https://github.com/RustChrome/RustChrome/releases) (or run
+[`scripts/setup-windows.ps1`](scripts/setup-windows.ps1), which verifies the
+SHA-256 and creates a Start Menu shortcut). Unzip anywhere and run
+`rustchrome.exe` — nothing is written to the registry. The Microsoft Edge WebView2
+Runtime is required: it ships with Windows 11 and current Windows 10. The build
+links a static C runtime, so no Visual C++ redistributable is needed. Build steps
+and limitations: [`docs/WINDOWS.md`](docs/WINDOWS.md).
 
-**Linux.** Grab `rustchrome-0.1.0-x86_64-linux.tar.gz` from the
-[releases page](../../releases), check the `.sha256`, and run:
+**Linux.** Grab `rustchrome-0.2.5-x86_64-linux.tar.gz` and its `.sha256` from the
+[releases page](https://github.com/RustChrome/RustChrome/releases), or run
+[`scripts/setup-linux.sh`](scripts/setup-linux.sh). Manual install:
 
 ```bash
-tar xzf rustchrome-0.1.0-x86_64-linux.tar.gz
-cd rustchrome-0.1.0-x86_64-linux
+sha256sum -c rustchrome-0.2.5-x86_64-linux.tar.gz.sha256
+tar xzf rustchrome-0.2.5-x86_64-linux.tar.gz
+cd rustchrome-0.2.5-x86_64-linux
 ./rustchrome
 ```
 
