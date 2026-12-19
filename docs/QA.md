@@ -109,8 +109,8 @@ Reported honestly. Nothing here is a roadmap promise.
 
 ### 0.2.5 runs
 
-CI: https://github.com/RustChrome/RustChrome/actions/runs/50512636445 (Linux + Windows, pass)
-QA: https://github.com/RustChrome/RustChrome/actions/runs/50512636477 (Linux + Windows, pass)
+CI: https://github.com/RustChrome/RustChrome/actions/runs/50513594212 (Linux + Windows, pass)
+QA: https://github.com/RustChrome/RustChrome/actions/runs/50513594214 (Linux + Windows, pass)
 
 ### Fixes in 0.2.5 (development)
 
