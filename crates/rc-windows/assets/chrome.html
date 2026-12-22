@@ -402,6 +402,10 @@
 
   <h2 class="settings-section" id="settings-extensions">Extensions</h2>
   <div class="row">
+    <div><div class="label">Enable native extensions</div><div class="hint">Off by default for startup performance; changing this requires one restart</div></div>
+    <button class="toggle" data-pref="extensions_enabled"></button>
+  </div>
+  <div class="row">
     <div><div class="label">Chromium extensions</div><div class="hint" id="extension-support">Unpacked Manifest V3 directories in Standard Session</div></div>
   </div>
   <div class="row">
@@ -510,6 +514,11 @@
     <div><div class="label">Downloads folder</div><div class="hint" id="dl-dir">—</div></div>
     <button class="link" data-act="downloads-folder">Open folder</button>
   </div>
+  <div class="row">
+    <input id="download-dir-input" placeholder="C:\path\Downloads"
+           style="flex:1;min-width:0;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+    <button class="link" id="download-dir-save">Save</button>
+  </div>
 
   <h2 class="settings-section" id="settings-performance">Performance</h2>
   <div class="row"><div><div class="label">Smart memory saver</div><div class="hint">Off. Automatic tab suspension is not enabled when unsaved content cannot be proven safe.</div></div></div>
@@ -538,6 +547,7 @@
 
 <div id="panel-downloads" class="panel hidden">
   <div class="panel-head"><span>Downloads</span><button class="fb" data-close="panel-downloads">✕</button></div>
+  <div class="row"><input id="download-search" placeholder="Search downloads" style="flex:1;min-width:0;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px"></div>
   <div id="dl-list"></div>
 </div>
 
@@ -1079,9 +1089,13 @@
     }
     $("extension-support").textContent = s.extensions_standard_only
       ? "Switch to Standard Session to manage persistent extensions"
+      : !s.prefs.extensions_enabled
+        ? "Native extensions are off; enable and restart to install them"
       : s.extensions_supported
         ? "WebView2 Manifest V3 extension support is available"
         : "Installed WebView2 Runtime does not expose extension APIs";
+    $("extension-install").disabled =
+      s.extensions_standard_only || !s.prefs.extensions_enabled || !s.extensions_supported;
     const extensionList = $("extension-list");
     extensionList.textContent = "";
     if (!(s.extensions || []).length) {
@@ -1179,6 +1193,9 @@
       }
     }
     $("dl-dir").textContent = s.downloads_dir;
+    if (document.activeElement !== $("download-dir-input")) {
+      $("download-dir-input").value = s.prefs.download_dir || "";
+    }
     $("about").textContent = "v" + s.version + " · WebView2 " + s.runtime;
 
     // session mode
@@ -1425,14 +1442,26 @@
     $("dlcount").textContent = list.length ? String(list.length) : "";
     const box = $("dl-list");
     box.textContent = "";
-    if (!list.length) {
+    const query = ($("download-search").value || "").trim().toLowerCase();
+    const visible = list.filter((item) =>
+      !query || item.name.toLowerCase().includes(query) ||
+      item.path.toLowerCase().includes(query));
+    if (!visible.length) {
       const e = document.createElement("div");
       e.className = "empty";
-      e.textContent = "No downloads yet.";
+      e.textContent = query ? "No matching downloads." : "No downloads yet.";
       box.appendChild(e);
       return;
     }
-    for (const d of list) {
+    const formatBytes = (bytes) => {
+      if (!bytes) return "0 B";
+      const units = ["B", "KB", "MB", "GB"];
+      let value = bytes;
+      let unit = 0;
+      while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
+      return value.toFixed(value >= 10 || unit === 0 ? 0 : 1) + " " + units[unit];
+    };
+    for (const d of visible) {
       const row = document.createElement("div");
       row.className = "dl";
       const name = document.createElement("div");
@@ -1442,20 +1471,47 @@
       row.appendChild(name);
       const meta = document.createElement("div");
       meta.className = "meta";
-      if (d.state === "completed") meta.textContent = "Done";
-      else if (d.state === "interrupted") meta.textContent = "Failed";
-      else if (d.total > 0) meta.textContent = Math.round((d.received / d.total) * 100) + "%";
-      else meta.textContent = "…";
+      if (d.state === "completed") meta.textContent = "Done · " + formatBytes(d.received);
+      else if (d.state === "interrupted") meta.textContent = d.interrupt_reason || "Failed";
+      else if (d.state === "paused") meta.textContent = "Paused";
+      else {
+        const percent = d.total > 0 ? Math.round((d.received / d.total) * 100) + "%" : "…";
+        const speed = d.speed_bps ? " · " + formatBytes(d.speed_bps) + "/s" : "";
+        const eta = d.eta ? " · ETA " + d.eta.replace(/^.*T/, "").replace(/Z$/, "") : "";
+        meta.textContent = percent + speed + eta;
+      }
       row.appendChild(meta);
       if (d.state === "progressing") {
+        const pause = document.createElement("button");
+        pause.className = "link";
+        pause.textContent = "Pause";
+        pause.addEventListener("click", () => post({ cmd: "pausedownload", id: d.id }));
+        row.appendChild(pause);
         const c = document.createElement("button");
         c.className = "link";
         c.textContent = "Cancel";
         c.addEventListener("click", () => post({ cmd: "canceldownload", id: d.id }));
         row.appendChild(c);
       }
+      if (d.state === "paused" || (d.state === "interrupted" && d.can_resume)) {
+        const resume = document.createElement("button");
+        resume.className = "link";
+        resume.textContent = "Resume";
+        resume.addEventListener("click", () => post({ cmd: "resumedownload", id: d.id }));
+        row.appendChild(resume);
+        const cancel = document.createElement("button");
+        cancel.className = "link";
+        cancel.textContent = "Cancel";
+        cancel.addEventListener("click", () => post({ cmd: "canceldownload", id: d.id }));
+        row.appendChild(cancel);
+      }
 
       if (d.state === "completed") {
+        const open = document.createElement("button");
+        open.className = "link";
+        open.textContent = "Open";
+        open.addEventListener("click", () => post({ cmd: "opendownload", id: d.id }));
+        row.appendChild(open);
         const b = document.createElement("button");
         b.className = "link";
         b.textContent = "Show";
@@ -1701,6 +1757,14 @@
   $("startup-mode").addEventListener("change", (event) => {
     post({ cmd: "setpref", key: "startup_mode", value: event.target.value });
   });
+  $("download-search").addEventListener("input", () =>
+    renderDownloads(state?.downloads || []));
+  $("download-dir-save").addEventListener("click", () =>
+    post({
+      cmd: "setpref",
+      key: "download_dir",
+      value: $("download-dir-input").value.trim(),
+    }));
   $("startup-url-add").addEventListener("click", () => {
     const url = $("startup-url-input").value.trim();
     if (!url) return;

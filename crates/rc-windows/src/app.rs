@@ -160,6 +160,15 @@ struct ScreenCaptureRequest {
     completed: Cell<bool>,
 }
 
+struct DownloadUpdate {
+    got: i64,
+    total: i64,
+    state: Option<COREWEBVIEW2_DOWNLOAD_STATE>,
+    eta: Option<String>,
+    interrupt_reason: Option<String>,
+    can_resume: Option<bool>,
+}
+
 impl ScreenCaptureRequest {
     fn finish(&self, cancel: bool) {
         if self.completed.replace(true) {
@@ -274,6 +283,8 @@ impl App {
         } else {
             SessionState::default()
         };
+        let downloads = downloads::load_history();
+        let next_dl = downloads.iter().map(|item| item.id).max().unwrap_or(0) + 1;
         Self {
             hwnd,
             env,
@@ -290,10 +301,10 @@ impl App {
             dl_ops: Vec::new(),
             notice: None,
             bookmarks: store::load_bookmark_store(),
-            downloads: Vec::new(),
+            downloads,
             extensions: extensions::load_catalog(),
             extensions_synced: false,
-            next_dl: 1,
+            next_dl,
             find_open: false,
             find_count: 0,
             find_index: 0,
@@ -360,10 +371,14 @@ impl App {
         // The UI webview always uses the persistent profile: it outlives every
         // tab, so shutdown and New identity can reach the stored data through
         // it even in a Private Session.
-        let r =
-            webview::create_controller(&env, hwnd, webview::ControllerProfile::ui(), move |res| {
+        let r = webview::create_controller(
+            &env,
+            hwnd,
+            webview::ControllerProfile::ui(self.prefs.extensions_enabled),
+            move |res| {
                 with_app(|a| a.on_chrome_ready(res));
-            });
+            },
+        );
         if let Err(e) = r {
             self.fatal(&e);
             return;
@@ -478,7 +493,11 @@ impl App {
                         let _ = args.SetCancel(true);
                         diagnostics::event("ui_navigation_blocked", None, None, None);
                     } else if chrome_origin.allows_message_source(&uri) {
+                        let was_bootstrapped = nav_bootstrapped.load(Ordering::Acquire);
                         nav_bootstrapped.store(true, Ordering::Release);
+                        if !was_bootstrapped {
+                            with_app(|app| app.push_state());
+                        }
                     }
                 }
                 Ok(())
@@ -2904,6 +2923,11 @@ impl App {
                 state: "progressing".into(),
                 received: 0,
                 total: 0,
+                speed_bps: 0,
+                eta: String::new(),
+                interrupt_reason: String::new(),
+                can_resume: false,
+                last_sample_ms: now_ms(),
             },
         );
 
@@ -2918,7 +2942,25 @@ impl App {
                             let mut total = 0i64;
                             let _ = op.BytesReceived(&mut got);
                             let _ = op.TotalBytesToReceive(&mut total);
-                            with_app(move |a| a.update_download(id, got, total, None));
+                            let mut eta = PWSTR::null();
+                            let eta = if op.EstimatedEndTime(&mut eta).is_ok() {
+                                Some(webview::take(eta))
+                            } else {
+                                None
+                            };
+                            with_app(move |a| {
+                                a.update_download(
+                                    id,
+                                    DownloadUpdate {
+                                        got,
+                                        total,
+                                        state: None,
+                                        eta,
+                                        interrupt_reason: None,
+                                        can_resume: None,
+                                    },
+                                )
+                            });
                         }
                         Ok(())
                     },
@@ -2931,7 +2973,25 @@ impl App {
                         if let Some(op) = sender {
                             let mut st = COREWEBVIEW2_DOWNLOAD_STATE(0);
                             let _ = op.State(&mut st);
-                            with_app(move |a| a.update_download(id, -1, -1, Some(st)));
+                            let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON(0);
+                            let _ = op.InterruptReason(&mut reason);
+                            let mut can_resume = BOOL(0);
+                            let _ = op.CanResume(&mut can_resume);
+                            with_app(move |a| {
+                                a.update_download(
+                                    id,
+                                    DownloadUpdate {
+                                        got: -1,
+                                        total: -1,
+                                        state: Some(st),
+                                        eta: None,
+                                        interrupt_reason: Some(
+                                            downloads::interrupt_reason(reason).to_string(),
+                                        ),
+                                        can_resume: Some(can_resume.as_bool()),
+                                    },
+                                )
+                            });
                         }
                         Ok(())
                     }));
@@ -2942,29 +3002,44 @@ impl App {
         self.push_state();
     }
 
-    fn update_download(
-        &mut self,
-        id: u64,
-        got: i64,
-        total: i64,
-        state: Option<COREWEBVIEW2_DOWNLOAD_STATE>,
-    ) {
+    fn update_download(&mut self, id: u64, update: DownloadUpdate) {
         let mut finished = false;
         if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
-            if got >= 0 {
-                d.received = got;
+            if update.got >= 0 {
+                let now = now_ms();
+                if now > d.last_sample_ms && update.got > d.received {
+                    let elapsed = now - d.last_sample_ms;
+                    d.speed_bps = ((update.got - d.received) * 1000) / elapsed.max(1);
+                }
+                d.last_sample_ms = now;
+                d.received = update.got;
             }
-            if total >= 0 {
-                d.total = total;
+            if update.total >= 0 {
+                d.total = update.total;
             }
-            if let Some(s) = state {
+            if let Some(s) = update.state {
                 let mapped = downloads::map_state(s);
-                finished = matches!(mapped, "completed" | "interrupted");
-                d.state = mapped.to_string();
+                let paused = mapped == "interrupted"
+                    && update
+                        .interrupt_reason
+                        .as_deref()
+                        .is_some_and(|reason| reason == "Paused");
+                finished = mapped == "completed" || (mapped == "interrupted" && !paused);
+                d.state = if paused { "paused" } else { mapped }.to_string();
+            }
+            if let Some(eta) = update.eta {
+                d.eta = eta;
+            }
+            if let Some(reason) = update.interrupt_reason {
+                d.interrupt_reason = reason;
+            }
+            if let Some(can_resume) = update.can_resume {
+                d.can_resume = can_resume;
             }
         }
         if finished {
             self.dl_ops.retain(|(operation_id, _)| *operation_id != id);
+            let _ = downloads::save_history(&self.downloads);
         }
         self.push_state();
     }
@@ -3008,6 +3083,10 @@ impl App {
                     };
                 }
                 self.relayout();
+            }
+            "extensions_enabled" => {
+                self.notice =
+                    Some("Extension setting saved. Restart RustChrome to apply it.".into());
             }
             "new_tab_shortcuts"
             | "new_tab_background"
@@ -3192,6 +3271,40 @@ impl App {
         self.push_state();
     }
 
+    fn pause_download(&mut self, id: u64) {
+        if let Some((_, operation)) = self.dl_ops.iter().find(|(item, _)| *item == id) {
+            unsafe {
+                if operation.Pause().is_ok() {
+                    if let Some(item) = self.downloads.iter_mut().find(|item| item.id == id) {
+                        item.state = "paused".into();
+                        item.speed_bps = 0;
+                        item.can_resume = true;
+                    }
+                }
+            }
+        }
+        self.push_state();
+    }
+
+    fn resume_download(&mut self, id: u64) {
+        if let Some((_, operation)) = self.dl_ops.iter().find(|(item, _)| *item == id) {
+            let mut can_resume = BOOL(0);
+            unsafe {
+                if operation.CanResume(&mut can_resume).is_ok()
+                    && can_resume.as_bool()
+                    && operation.Resume().is_ok()
+                {
+                    if let Some(item) = self.downloads.iter_mut().find(|item| item.id == id) {
+                        item.state = "progressing".into();
+                        item.last_sample_ms = now_ms();
+                        item.interrupt_reason.clear();
+                    }
+                }
+            }
+        }
+        self.push_state();
+    }
+
     /// Mirror the live tab set into `session.json`. Cheap (a few hundred
     /// bytes) and called on every change, which is what makes crash recovery
     /// accurate without a timer.
@@ -3344,7 +3457,10 @@ impl App {
             .map(|d| {
                 json!({
                     "id": d.id, "name": d.name, "path": d.path,
-                    "state": d.state, "received": d.received, "total": d.total
+                    "state": d.state, "received": d.received, "total": d.total,
+                    "speed_bps": d.speed_bps, "eta": d.eta,
+                    "interrupt_reason": d.interrupt_reason,
+                    "can_resume": d.can_resume
                 })
             })
             .collect();
@@ -3467,6 +3583,8 @@ impl App {
                 "new_tab_show_shortcuts": self.prefs.new_tab_show_shortcuts,
                 "new_tab_show_favorites": self.prefs.new_tab_show_favorites,
                 "shortcuts": self.prefs.shortcuts,
+                "download_dir": self.prefs.download_dir,
+                "extensions_enabled": self.prefs.extensions_enabled,
                 "show_bookmarks": self.prefs.show_bookmarks,
                 "engine": self.prefs.engine,
                 "zoom": self.prefs.zoom,
@@ -3505,6 +3623,7 @@ impl App {
                 .find_map(|tab| tab.webview.as_ref())
                 .and_then(|webview| extensions::profile_for_webview(webview).ok())
                 .is_some_and(|profile| extensions::profile_supports_extensions(&profile)),
+            "extensions_enabled": self.prefs.extensions_enabled,
             "extensions_standard_only": !self.prefs.keep_session,
             "notice": self.notice,
             "downloads_dir": downloads::downloads_dir().to_string_lossy(),
@@ -3812,6 +3931,12 @@ impl App {
                     self.cancel_download(id);
                 }
             }
+            "pausedownload" => {
+                self.pause_download(msg.id.unwrap_or(0));
+            }
+            "resumedownload" => {
+                self.resume_download(msg.id.unwrap_or(0));
+            }
             "back" => self.with_active(|wv| unsafe {
                 let _ = wv.GoBack();
             }),
@@ -3884,6 +4009,16 @@ impl App {
                 if let Some(id) = msg.id {
                     if let Some(d) = self.downloads.iter().find(|d| d.id == id) {
                         downloads::reveal(&d.path);
+                    }
+                }
+            }
+            "opendownload" => {
+                if let Some(id) = msg.id {
+                    if let Some(download) = self.downloads.iter().find(|item| item.id == id) {
+                        if let Err(error) = downloads::open_file(&download.path) {
+                            self.notice = Some(error);
+                            self.push_state();
+                        }
                     }
                 }
             }
@@ -4397,6 +4532,13 @@ fn with_app_value<T, F: FnOnce(&mut App) -> T>(f: F) -> Option<T> {
     let mut out = None;
     with_app(|a| out = Some(f(a)));
     out
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn web_error_message(status: i32) -> &'static str {

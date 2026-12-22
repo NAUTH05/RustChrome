@@ -51,6 +51,8 @@ pub struct Prefs {
     pub new_tab_show_shortcuts: bool,
     pub new_tab_show_favorites: bool,
     pub shortcuts: BTreeMap<String, String>,
+    pub download_dir: String,
+    pub extensions_enabled: bool,
     /// User-defined search engines, in addition to the built-in list.
     pub engines: Vec<crate::features::CustomEngine>,
     pub show_bookmarks: bool,
@@ -82,6 +84,8 @@ impl Default for Prefs {
             new_tab_show_shortcuts: true,
             new_tab_show_favorites: true,
             shortcuts: default_shortcuts(),
+            download_dir: String::new(),
+            extensions_enabled: false,
             engines: Vec::new(),
             show_bookmarks: true,
             // Same default as the GTK build (HOME + search are Google).
@@ -287,6 +291,17 @@ impl Prefs {
                     return false;
                 };
                 self.shortcuts = validate_shortcuts(&shortcuts);
+            }
+            "download_dir" => {
+                let path = value.as_str().unwrap_or("").trim();
+                if path.is_empty() {
+                    self.download_dir.clear();
+                } else if std::path::Path::new(path).is_absolute() {
+                    self.download_dir = path.to_string();
+                }
+            }
+            "extensions_enabled" => {
+                self.extensions_enabled = value.as_bool().unwrap_or(self.extensions_enabled)
             }
             "show_bookmarks" => {
                 self.show_bookmarks = value.as_bool().unwrap_or(self.show_bookmarks)

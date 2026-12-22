@@ -7,9 +7,14 @@
 use std::path::{Path, PathBuf};
 
 use rc_core::store::sanitize_filename;
+use serde::{Deserialize, Serialize};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Item {
     pub id: u64,
     pub name: String,
@@ -17,10 +22,22 @@ pub struct Item {
     pub state: String,
     pub received: i64,
     pub total: i64,
+    pub speed_bps: i64,
+    pub eta: String,
+    pub interrupt_reason: String,
+    pub can_resume: bool,
+    #[serde(skip)]
+    pub last_sample_ms: i64,
 }
 
 pub fn downloads_dir() -> PathBuf {
-    let d = rc_core::downloads_dir();
+    let prefs = rc_core::store::Prefs::load();
+    let custom = PathBuf::from(prefs.download_dir.trim());
+    let d = if !prefs.download_dir.trim().is_empty() && custom.is_absolute() {
+        custom
+    } else {
+        rc_core::downloads_dir()
+    };
     let _ = std::fs::create_dir_all(&d);
     d
 }
@@ -108,6 +125,52 @@ pub fn map_state(state: COREWEBVIEW2_DOWNLOAD_STATE) -> &'static str {
     }
 }
 
+pub fn interrupt_reason(reason: COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON) -> &'static str {
+    match reason {
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE => "",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_ACCESS_DENIED => "File access denied",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY => "Blocked by policy",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_NO_SPACE => "Not enough disk space",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS => "Blocked as unsafe",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED => "Network disconnected",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED => "Network failed",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT => "Network timeout",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_CERTIFICATE_PROBLEM => {
+            "Server certificate problem"
+        }
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_SERVER_FORBIDDEN => "Server refused the request",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED => "Canceled",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED => "Paused",
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN => "Browser closed",
+        _ => "Download interrupted",
+    }
+}
+
+pub fn history_path() -> PathBuf {
+    rc_core::data_dir().join("downloads.json")
+}
+
+pub fn load_history() -> Vec<Item> {
+    std::fs::read_to_string(history_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_history(items: &[Item]) -> Result<(), String> {
+    let completed: Vec<Item> = items
+        .iter()
+        .filter(|item| item.state == "completed" || item.state == "interrupted")
+        .take(200)
+        .cloned()
+        .collect();
+    let encoded = serde_json::to_string_pretty(&completed)
+        .map_err(|error| format!("encode downloads: {error}"))?;
+    let tmp = history_path().with_extension("tmp");
+    std::fs::write(&tmp, encoded).map_err(|error| format!("write downloads: {error}"))?;
+    std::fs::rename(&tmp, history_path()).map_err(|error| format!("save downloads: {error}"))
+}
+
 /// Reveal a downloaded file: opens its containing folder in Explorer.
 pub fn reveal(path: &str) {
     if let Some(dir) = Path::new(path).parent() {
@@ -120,6 +183,25 @@ pub fn reveal(path: &str) {
 pub fn open_dir(dir: &Path) {
     let _ = std::fs::create_dir_all(dir);
     let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+}
+
+pub fn open_file(path: &str) -> Result<(), String> {
+    let file = HSTRING::from(path);
+    let handle = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            &file,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if handle.0 as isize <= 32 {
+        Err(format!("Open file failed ({})", handle.0 as isize))
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -155,5 +237,17 @@ mod tests {
     fn percent_decoding() {
         assert_eq!(percent_decode("a%20b.zip"), "a b.zip");
         assert_eq!(percent_decode("plain.txt"), "plain.txt");
+    }
+
+    #[test]
+    fn download_interrupt_reasons_are_user_facing() {
+        assert_eq!(
+            interrupt_reason(COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED),
+            "Paused"
+        );
+        assert_eq!(
+            interrupt_reason(COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT),
+            "Network timeout"
+        );
     }
 }

@@ -15,7 +15,7 @@ mkdirSync(fixture);
 mkdirSync(invalid);
 writeFileSync(
   join(data, "prefs.json"),
-  JSON.stringify({ keep_session: true, setup_seen: true }),
+  JSON.stringify({ keep_session: true, setup_seen: true, extensions_enabled: true }),
 );
 writeFileSync(
   join(userscripts, "coexist.js"),
