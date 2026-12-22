@@ -1,0 +1,223 @@
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const exe = resolve(process.argv[2] ?? "target/release/rustchrome.exe");
+const root = mkdtempSync(join(tmpdir(), "rc-calls-"));
+mkdirSync(join(root, "RustChrome"));
+writeFileSync(
+  join(root, "RustChrome", "prefs.json"),
+  JSON.stringify({ keep_session: true, setup_seen: true, antifp: true, strict: false }),
+);
+
+const server = createServer((request, response) => {
+  response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+  if (request.url === "/popup") {
+    response.end(`<!doctype html><title>call-window</title><script>
+      addEventListener("message", event => {
+        if (event.data === "from-opener" && window.opener) {
+          document.title = "call-message-ok";
+          window.opener.postMessage("from-popup", "*");
+        }
+      });
+    </script>`);
+    return;
+  }
+  if (request.url === "/redirect-popup") {
+    response.statusCode = 302;
+    response.setHeader("location", "/popup?redirected=1");
+    response.end();
+    return;
+  }
+  response.end(`<!doctype html><title>popup-opener</title>
+    <a id="blank-link" href="/popup?link=1" target="_blank">blank target</a>
+    <script>
+      window.popupResults = {};
+      addEventListener("message", event => { popupResults.fromPopup = event.data; });
+      window.openCall = () => {
+        const popup = open("about:blank", "rustchrome-call", "width=720,height=540");
+        popupResults.hasProxy = !!popup;
+        if (popup) {
+          setTimeout(() => {
+            try {
+              popup.location = location.origin + "/popup";
+              popupResults.delayed = "ok";
+            } catch (error) {
+              popupResults.delayed = error.name + ":" + error.message;
+            }
+          }, 300);
+        }
+        return !!popup;
+      };
+      window.reuseCall = () => {
+        const popup = open("", "rustchrome-call");
+        popupResults.reused = !!popup;
+        if (popup) popup.document.title = "named-reused";
+        return !!popup;
+      };
+      window.messageCall = () => {
+        const popup = open("", "rustchrome-call");
+        if (popup) popup.postMessage("from-opener", "*");
+        return !!popup;
+      };
+      window.closeCall = () => {
+        const popup = open("", "rustchrome-call");
+        popupResults.closeProxy = !!popup;
+        if (popup) popup.close();
+        return !!popup;
+      };
+    </script>`);
+});
+
+await new Promise((resolvePromise) => server.listen(0, "127.0.0.1", resolvePromise));
+const base = `http://127.0.0.1:${server.address().port}`;
+const debugPort = 9600 + Math.floor(Math.random() * 200);
+const sleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+
+async function until(label, fn, timeout = 20000) {
+  const deadline = Date.now() + timeout;
+  let last;
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch (error) {
+      last = error;
+    }
+    await sleep(40);
+  }
+  throw new Error(`timeout: ${label}${last ? `: ${last.message}` : ""}`);
+}
+
+async function evaluate(target, expression) {
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  try {
+    return await new Promise((resolvePromise, reject) => {
+      const timer = setTimeout(() => reject(new Error("CDP evaluation timed out")), 7000);
+      ws.onerror = () => reject(new Error("CDP socket error"));
+      ws.onopen = () =>
+        ws.send(JSON.stringify({
+          id: 1,
+          method: "Runtime.evaluate",
+          params: { expression, awaitPromise: true, returnByValue: true },
+        }));
+      ws.onmessage = (event) => {
+        const response = JSON.parse(event.data);
+        if (response.id !== 1) return;
+        clearTimeout(timer);
+        const failure = response.error ?? response.result.exceptionDetails;
+        if (failure) reject(new Error(JSON.stringify(failure)));
+        else resolvePromise(response.result.result.value);
+      };
+    });
+  } finally {
+    ws.close();
+  }
+}
+
+const targets = async () =>
+  (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json())
+    .filter((target) => target.type === "page");
+
+async function uiTarget() {
+  for (const target of await targets()) {
+    if (await evaluate(target, "!!document.getElementById('omnibox')")) return target;
+  }
+}
+
+const ui = () => until("browser UI", uiTarget, 30000);
+
+async function send(message) {
+  return evaluate(
+    await ui(),
+    `window.chrome.webview.postMessage(${JSON.stringify(message)})`,
+  );
+}
+
+let child;
+let failed = 0;
+function check(ok, label, detail = "") {
+  if (!ok) failed++;
+  console.log(`${ok ? "ok  " : "FAIL"} ${label}${detail ? ` (${detail})` : ""}`);
+}
+
+try {
+  child = spawn(exe, [], {
+    env: {
+      ...process.env,
+      LOCALAPPDATA: root,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort} --use-fake-device-for-media-stream`,
+    },
+  });
+  await ui();
+  await send({ cmd: "navigate", text: `${base}/` });
+  const opener = await until("opener page", async () =>
+    (await targets()).find((target) => target.url === `${base}/`));
+  await until("opener script", async () =>
+    (await evaluate(opener, "typeof openCall")) === "function");
+
+  const proxy = await evaluate(opener, "openCall()");
+  check(proxy, "window.open returns a usable WindowProxy");
+  const popup = await until("delayed about:blank popup", async () =>
+    (await targets()).find((target) =>
+      target.id !== opener.id &&
+      target.url.startsWith(`${base}/popup`)));
+  await evaluate(opener, "messageCall()");
+  await until("opener receives popup message", async () =>
+    (await evaluate(opener, "popupResults.fromPopup")) === "from-popup");
+  const popupTitle = await evaluate(popup, "document.title");
+  check(
+    popupTitle === "call-message-ok",
+    "popup supports delayed navigation and bidirectional postMessage",
+    popupTitle,
+  );
+
+  const tabsBeforeReuse = await evaluate(
+    await ui(),
+    "document.querySelectorAll('#tabs .tab').length",
+  );
+  const reused = await evaluate(opener, "reuseCall()");
+  await sleep(500);
+  const tabsAfterReuse = await evaluate(
+    await ui(),
+    "document.querySelectorAll('#tabs .tab').length",
+  );
+  check(reused && tabsAfterReuse === tabsBeforeReuse, "named popup reuse does not duplicate the tab");
+
+  await evaluate(opener, "closeCall()");
+  await until("window.close removes popup", async () =>
+    !(await targets()).some((target) => target.id === popup.id));
+  check(true, "window.close closes the assigned popup tab");
+
+  await evaluate(opener, "document.getElementById('blank-link').click()");
+  await until("target blank popup", async () =>
+    (await targets()).find((target) =>
+      target.id !== opener.id &&
+      target.url.includes("/popup?link=1")));
+  check(true, "target=_blank opens a real popup target");
+} catch (error) {
+  failed++;
+  console.error(`FAIL ${error.message}`);
+} finally {
+  if (child?.exitCode === null) {
+    execFileSync("powershell", [
+      "-NoProfile",
+      "-Command",
+      `(Get-Process -Id ${child.pid}).CloseMainWindow() | Out-Null`,
+    ]);
+    await until("RustChrome exit", () => child.exitCode !== null, 15000)
+      .catch(() => child.kill());
+  }
+  server.close();
+  await sleep(500);
+  try {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
+  } catch {
+    console.warn(`could not remove ${root}`);
+  }
+}
+
+console.log(failed ? `${failed} call check(s) failed` : "all call checks passed");
+process.exit(failed ? 1 : 0);

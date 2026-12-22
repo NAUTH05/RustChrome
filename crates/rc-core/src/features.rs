@@ -390,18 +390,13 @@ pub fn resolve_template(id: &str, custom: &[CustomEngine]) -> String {
 
 // ----------------------------------------------------------- per-site rules
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionAction {
+    #[default]
     Ask,
     Allow,
     Block,
-}
-
-impl Default for PermissionAction {
-    fn default() -> Self {
-        Self::Ask
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -588,18 +583,13 @@ pub fn site_decision(rules: &[SiteRule], url: &str, kind: &str) -> Option<bool> 
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum PrivacyProfile {
+    #[default]
     Balanced,
     Compatibility,
     Strict,
-}
-
-impl Default for PrivacyProfile {
-    fn default() -> Self {
-        Self::Balanced
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

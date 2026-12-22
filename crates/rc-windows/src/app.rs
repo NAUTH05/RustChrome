@@ -22,7 +22,7 @@ use webview2_com::{
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
     HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    SourceChangedEventHandler, WebMessageReceivedEventHandler,
+    SourceChangedEventHandler, WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -90,6 +90,43 @@ struct Tab {
     navigation_id: Option<u64>,
     loading: bool,
     is_new_tab: bool,
+    popup_name: Option<String>,
+    opener_id: Option<u64>,
+    profile: webview::ControllerProfile,
+    pending_popups: Vec<PopupRequest>,
+}
+
+struct PopupRequest {
+    args: ICoreWebView2NewWindowRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+    completed: Cell<bool>,
+}
+
+impl PopupRequest {
+    fn new(
+        args: ICoreWebView2NewWindowRequestedEventArgs,
+        deferral: ICoreWebView2Deferral,
+    ) -> Self {
+        Self {
+            args,
+            deferral,
+            completed: Cell::new(false),
+        }
+    }
+
+    fn complete(&self) {
+        if !self.completed.replace(true) {
+            unsafe {
+                let _ = self.deferral.Complete();
+            }
+        }
+    }
+}
+
+impl Drop for PopupRequest {
+    fn drop(&mut self) {
+        self.complete();
+    }
 }
 
 // ------------------------------------------------------------------------ app
@@ -226,9 +263,14 @@ impl App {
         // The UI webview always uses the persistent profile: it outlives every
         // tab, so shutdown and New identity can reach the stored data through
         // it even in a Private Session.
-        let r = webview::create_controller(&env, hwnd, false, move |res| {
-            with_app(|a| a.on_chrome_ready(res));
-        });
+        let r = webview::create_controller(
+            &env,
+            hwnd,
+            webview::ControllerProfile::from_mode(false),
+            move |res| {
+                with_app(|a| a.on_chrome_ready(res));
+            },
+        );
         if let Err(e) = r {
             self.fatal(&e);
             return;
@@ -399,6 +441,10 @@ impl App {
             navigation_id: None,
             loading: create_now,
             is_new_tab: false,
+            popup_name: None,
+            opener_id: None,
+            profile: webview::ControllerProfile::from_mode(!self.prefs.keep_session),
+            pending_popups: Vec::new(),
         });
         if create_now {
             self.active_id = Some(id);
@@ -422,8 +468,8 @@ impl App {
         self.tabs[index].loading = true;
         let env = self.env.clone();
         let hwnd = self.hwnd;
-        let in_private = !self.prefs.keep_session;
-        let result = webview::create_controller(&env, hwnd, in_private, move |res| {
+        let profile = self.tabs[index].profile.clone();
+        let result = webview::create_controller(&env, hwnd, profile, move |res| {
             with_app(|a| a.on_controller(id, res));
         });
         if let Err(e) = result {
@@ -450,6 +496,11 @@ impl App {
                 diagnostics::event("controller_failed", Some(id), None, None);
                 self.tabs[idx].loading = false;
                 self.tabs[idx].title = "Tab failed".to_string();
+                if self.tabs[idx].opener_id.is_some() {
+                    self.tabs[idx].pending_popups.clear();
+                    let _ = self.tabs.remove(idx);
+                    self.ensure_active_after_removal(idx);
+                }
                 self.push_state();
                 if self.smoke {
                     let out = std::env::var("RUSTCHROME_SMOKE_OUT")
@@ -468,6 +519,9 @@ impl App {
             }
             Ok(created) => {
                 diagnostics::event("controller_created", Some(id), None, None);
+                self.tabs[idx].controller_requested = false;
+                self.tabs[idx].profile = webview::ControllerProfile::from_webview(&created.webview)
+                    .unwrap_or_else(|| self.tabs[idx].profile.clone());
                 let is_active = self.active_id == Some(id);
                 privacy::configure(&created.webview, &self.prefs, false);
                 let ua = if self.prefs.antifp {
@@ -487,12 +541,16 @@ impl App {
                 self.tabs[idx].webview = Some(created.webview);
                 self.reinstall_scripts(idx);
 
-                let wants = self.tabs[idx].wants.clone();
-                if let Some(url) = wants {
-                    if url.is_empty() {
-                        self.show_new_tab(idx);
-                    } else {
-                        self.load_in(idx, &url);
+                if self.tabs[idx].opener_id.is_some() {
+                    self.fulfill_popup_requests(id);
+                } else {
+                    let wants = self.tabs[idx].wants.clone();
+                    if let Some(url) = wants {
+                        if url.is_empty() {
+                            self.show_new_tab(idx);
+                        } else {
+                            self.load_in(idx, &url);
+                        }
                     }
                 }
                 self.relayout();
@@ -503,6 +561,134 @@ impl App {
                 self.push_state();
             }
         }
+    }
+
+    fn on_new_window_requested(
+        &mut self,
+        opener_id: u64,
+        uri: String,
+        name: String,
+        request: PopupRequest,
+    ) {
+        if !rc_core::is_allowed_navigation(&uri) {
+            diagnostics::event("popup_blocked", Some(opener_id), None, None);
+            request.complete();
+            return;
+        }
+        let Some(opener_index) = self.tabs.iter().position(|tab| tab.id == opener_id) else {
+            request.complete();
+            return;
+        };
+        let opener_profile = self.tabs[opener_index].profile.clone();
+        let reusable_name = (!name.is_empty() && name != "_blank").then_some(name.clone());
+        if let Some(name) = reusable_name.as_deref() {
+            if let Some((index, id, ready)) = self
+                .tabs
+                .iter()
+                .enumerate()
+                .find(|(_, tab)| {
+                    tab.opener_id == Some(opener_id)
+                        && tab.popup_name.as_deref() == Some(name)
+                        && tab.profile == opener_profile
+                })
+                .map(|(index, tab)| (index, tab.id, tab.webview.is_some()))
+            {
+                self.tabs[index].pending_popups.push(request);
+                if ready {
+                    self.fulfill_popup_requests(id);
+                } else {
+                    self.activate(id);
+                }
+                return;
+            }
+        }
+
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(Tab {
+            id,
+            controller: None,
+            webview: None,
+            controller_requested: false,
+            title: "Call window".to_string(),
+            url: uri,
+            zoom: self.prefs.zoom,
+            scripts: Vec::new(),
+            script_generation: 0,
+            recovery_attempted: false,
+            wants: None,
+            navigation_id: None,
+            loading: true,
+            is_new_tab: false,
+            popup_name: reusable_name,
+            opener_id: Some(opener_id),
+            profile: opener_profile,
+            pending_popups: vec![request],
+        });
+        self.active_id = Some(id);
+        self.sync_controller_visibility();
+        window::invalidate(self.hwnd);
+        self.start_controller(id);
+        self.relayout();
+        self.push_state();
+    }
+
+    fn fulfill_popup_requests(&mut self, id: u64) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let Some(webview) = self.tabs[index].webview.clone() else {
+            return;
+        };
+        let requests = std::mem::take(&mut self.tabs[index].pending_popups);
+        let is_popup = self.tabs[index].opener_id.is_some();
+        let mut assigned = false;
+        for request in requests {
+            let result = unsafe { request.args.SetNewWindow(&webview) };
+            if result.is_ok() {
+                assigned = true;
+                diagnostics::event("popup_target_assigned", Some(id), None, None);
+            } else {
+                diagnostics::event("popup_target_failed", Some(id), None, None);
+            }
+            request.complete();
+        }
+        if is_popup && !assigned {
+            if let Some(controller) = self.tabs[index].controller.take() {
+                unsafe {
+                    let _ = controller.Close();
+                }
+            }
+            self.tabs.remove(index);
+            self.ensure_active_after_removal(index);
+            self.push_state();
+        }
+    }
+
+    fn on_window_close_requested(&mut self, id: u64) {
+        if self
+            .tabs
+            .iter()
+            .any(|tab| tab.id == id && tab.opener_id.is_some())
+        {
+            diagnostics::event("popup_close_requested", Some(id), None, None);
+            self.close_tab(id);
+        }
+    }
+
+    fn ensure_active_after_removal(&mut self, removed_index: usize) {
+        if self.tabs.is_empty() {
+            self.active_id = None;
+            self.new_tab(None, true);
+            return;
+        }
+        let active_valid = self
+            .active_id
+            .is_some_and(|id| self.tabs.iter().any(|tab| tab.id == id));
+        if !active_valid {
+            self.active_id = Some(self.tabs[removed_index.min(self.tabs.len() - 1)].id);
+        }
+        self.sync_controller_visibility();
     }
 
     fn wire_events(&self, wv: &ICoreWebView2, ctrl: &ICoreWebView2Controller, id: u64) {
@@ -587,22 +773,49 @@ impl App {
 
             // -- target=_blank and window.open
             let h = NewWindowRequestedEventHandler::create(Box::new(move |_s, args| {
-                if let Some(args) = args {
-                    let mut p = PWSTR::null();
-                    if args.Uri(&mut p).is_ok() {
-                        let uri = webview::take(p);
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let deferral = match args.GetDeferral() {
+                    Ok(deferral) => deferral,
+                    Err(_) => {
                         let _ = args.SetHandled(true);
-                        if !uri.is_empty() {
-                            with_app(move |a| a.new_tab(Some(uri), true));
-                        }
-                    } else {
-                        let _ = args.SetHandled(true);
+                        return Ok(());
                     }
-                }
+                };
+                let _ = args.SetHandled(true);
+                let mut p = PWSTR::null();
+                let uri = if args.Uri(&mut p).is_ok() {
+                    webview::take(p)
+                } else {
+                    String::new()
+                };
+                let name = args
+                    .cast::<ICoreWebView2NewWindowRequestedEventArgs2>()
+                    .ok()
+                    .and_then(|args2| {
+                        let mut p = PWSTR::null();
+                        if args2.Name(&mut p).is_ok() {
+                            Some(webview::take(p))
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or_default();
+                with_app(move |a| {
+                    a.on_new_window_requested(id, uri, name, PopupRequest::new(args, deferral));
+                });
                 Ok(())
             }));
             let mut t = 0i64;
             let _ = wv.add_NewWindowRequested(&h, &mut t);
+
+            let h = WindowCloseRequestedEventHandler::create(Box::new(move |_s, _a| {
+                with_app(move |a| a.on_window_close_requested(id));
+                Ok(())
+            }));
+            let mut t = 0i64;
+            let _ = wv.add_WindowCloseRequested(&h, &mut t);
 
             // -- permissions: deny everything, like the Linux build
             // Deny unless the user has an explicit per-site allow rule.

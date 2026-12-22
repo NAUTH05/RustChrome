@@ -27,6 +27,36 @@ pub struct Created {
     pub webview: ICoreWebView2,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControllerProfile {
+    pub in_private: bool,
+    pub name: Option<String>,
+}
+
+impl ControllerProfile {
+    pub fn from_mode(in_private: bool) -> Self {
+        Self {
+            in_private,
+            name: None,
+        }
+    }
+
+    pub fn from_webview(webview: &ICoreWebView2) -> Option<Self> {
+        unsafe {
+            let profile = webview.cast::<ICoreWebView2_13>().ok()?.Profile().ok()?;
+            let mut in_private = windows::core::BOOL(0);
+            profile.IsInPrivateModeEnabled(&mut in_private).ok()?;
+            let mut name = PWSTR::null();
+            profile.ProfileName(&mut name).ok()?;
+            let name = take(name);
+            Some(Self {
+                in_private: in_private.as_bool(),
+                name: if name.is_empty() { None } else { Some(name) },
+            })
+        }
+    }
+}
+
 /// Free a CoTaskMem string returned by WebView2 and copy it into a `String`.
 pub unsafe fn take(p: PWSTR) -> String {
     if p.is_null() {
@@ -115,7 +145,7 @@ pub fn set_rasterization(ctrl: &ICoreWebView2Controller, scale: f64) {
 pub fn create_controller(
     env: &ICoreWebView2Environment,
     hwnd: HWND,
-    in_private: bool,
+    profile: ControllerProfile,
     on_ready: impl Fn(Result<Created, String>) + 'static,
 ) -> Result<(), String> {
     unsafe {
@@ -126,8 +156,13 @@ pub fn create_controller(
             .CreateCoreWebView2ControllerOptions()
             .map_err(|e| format!("controller options: {e}"))?;
         options
-            .SetIsInPrivateModeEnabled(in_private)
+            .SetIsInPrivateModeEnabled(profile.in_private)
             .map_err(|e| format!("in-private mode: {e}"))?;
+        if let Some(name) = profile.name {
+            options
+                .SetProfileName(&HSTRING::from(name))
+                .map_err(|e| format!("profile name: {e}"))?;
+        }
         let handler =
             CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, ctrl| {
                 let res = match (hr, ctrl) {
