@@ -216,7 +216,10 @@ pub fn prepare_install(source: &Path) -> Result<PreparedExtension, String> {
         }
         return Err("An extension with this managed path is already installed".into());
     }
-    copy_directory(&source, &destination, total_bytes, file_count)?;
+    if let Err(error) = copy_directory(&source, &destination, total_bytes, file_count) {
+        let _ = std::fs::remove_dir_all(&destination);
+        return Err(error);
+    }
     Ok(PreparedExtension {
         name,
         version,

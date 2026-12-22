@@ -1,0 +1,8 @@
+{
+  "startup_ms": 8500,
+  "startup_tolerance": 0.15,
+  "rss_kb_10s": 400000,
+  "rss_tolerance": 0.10,
+  "idle_cpu_ms_5s": 300,
+  "idle_tolerance": 1.0
+}

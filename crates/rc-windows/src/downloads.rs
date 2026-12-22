@@ -217,14 +217,16 @@ pub fn open_file(path: &str) -> Result<(), String> {
 }
 
 pub fn is_dangerous_path(path: &str) -> bool {
-    const DANGEROUS: &[&str] = &[
-        "exe", "com", "msi", "msp", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
-        "scr", "hta", "lnk", "url", "jar", "reg",
+    const SAFE: &[&str] = &[
+        "txt", "log", "csv", "tsv", "json", "xml", "html", "htm", "pdf", "rtf", "doc", "docx",
+        "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "png", "jpg", "jpeg", "gif", "webp",
+        "bmp", "tif", "tiff", "heic", "mp3", "m4a", "wav", "flac", "aac", "ogg", "mp4", "m4v",
+        "mov", "avi", "mkv", "webm", "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "iso",
     ];
     Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| DANGEROUS.contains(&extension.to_ascii_lowercase().as_str()))
+        .is_none_or(|extension| !SAFE.contains(&extension.to_ascii_lowercase().as_str()))
 }
 
 pub fn should_keep_operation(state: &str, can_resume: bool) -> bool {
@@ -282,6 +284,10 @@ mod tests {
     fn dangerous_download_types_are_not_opened() {
         assert!(is_dangerous_path("invoice.pdf.exe"));
         assert!(is_dangerous_path("script.PS1"));
+        assert!(is_dangerous_path("control.cpl"));
+        assert!(is_dangerous_path("console.msc"));
+        assert!(is_dangerous_path("shell.scf"));
+        assert!(is_dangerous_path("unknown.custom"));
         assert!(!is_dangerous_path("invoice.pdf"));
         assert!(!is_dangerous_path("archive.zip"));
         assert!(should_keep_operation("interrupted", true));

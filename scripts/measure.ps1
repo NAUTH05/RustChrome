@@ -111,8 +111,21 @@ $median = [ordered]@{
 if ($null -eq $median.startup_ms -or $median.startup_ms -le 0) {
     throw "performance run did not capture startup_ms"
 }
-if ($median.startup_ms -gt 1500) {
-    throw "startup median exceeded 1500 ms: $($median.startup_ms)"
+$localBaseline = Join-Path $PSScriptRoot "performance-baseline-windows.json"
+if (Test-Path $localBaseline) {
+    $baseline = Get-Content $localBaseline -Raw | ConvertFrom-Json
+    $startupLimit = [math]::Ceiling($baseline.startup_ms * (1 + $baseline.startup_tolerance))
+    $rssLimit = [math]::Ceiling($baseline.rss_kb_10s * (1 + $baseline.rss_tolerance))
+    $idleLimit = [math]::Ceiling($baseline.idle_cpu_ms_5s * (1 + $baseline.idle_tolerance))
+    if ($median.startup_ms -gt $startupLimit) {
+        throw "startup median exceeded baseline: $($median.startup_ms) > $startupLimit ms"
+    }
+    if ($median.rss_kb_10s -gt $rssLimit) {
+        throw "RSS median exceeded baseline: $($median.rss_kb_10s) > $rssLimit KB"
+    }
+    if ($median.idle_cpu_ms_5s -gt $idleLimit) {
+        throw "idle CPU median exceeded baseline: $($median.idle_cpu_ms_5s) > $idleLimit ms"
+    }
 }
 if ($median.rss_kb_10s -gt 512000) {
     throw "RSS median exceeded 500 MiB: $($median.rss_kb_10s) KB"

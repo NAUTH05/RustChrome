@@ -621,7 +621,11 @@ try {
         target.url === crashUrl,
     );
     if (!replacement) return false;
-    return (await evaluate(replacement, "document.visibilityState")) === "visible" && replacement;
+    const ready = await evaluate(
+      replacement,
+      "document.visibilityState === 'visible' && document.readyState === 'complete'",
+    );
+    return ready && replacement;
   }, 20000);
   check(recovered.id !== crashId, "renderer crash recreates the failed controller once");
   const recoveredId = recovered.id;
@@ -635,7 +639,11 @@ try {
         target.url === crashUrl,
     );
     if (!replacement) return false;
-    return (await evaluate(replacement, "document.visibilityState")) === "visible" && replacement;
+    const ready = await evaluate(
+      replacement,
+      "document.visibilityState === 'visible' && document.readyState === 'complete'",
+    );
+    return ready && replacement;
   }, 20000);
   check(
     recoveredAgain.id !== recoveredId,

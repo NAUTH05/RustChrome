@@ -236,7 +236,10 @@ try {
     await ui(),
     `[...document.querySelectorAll("#dl-list .link")].map(button => button.textContent)`,
   );
-  check(actions.includes("Open") && actions.includes("Show"), "completed downloads expose Open and Reveal actions");
+  check(
+    actions.includes("Review in folder") && actions.includes("Show"),
+    "unknown file types expose safe Review and Reveal actions",
+  );
 
   await close();
   await launch();

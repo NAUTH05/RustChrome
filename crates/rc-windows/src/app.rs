@@ -2746,6 +2746,11 @@ impl App {
                     app.push_state();
                 }
                 Err(error) => {
+                    let managed = prepared_result.path.clone();
+                    let install_root = rc_core::data_dir().join("extensions").join("installed");
+                    if managed.parent() == Some(install_root.as_path()) {
+                        let _ = std::fs::remove_dir_all(managed);
+                    }
                     app.notice = Some(error);
                     app.push_state();
                 }

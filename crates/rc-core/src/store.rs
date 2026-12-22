@@ -731,12 +731,11 @@ impl BookmarkStore {
         let mut skipped = 0;
         for mut node in incoming.roots {
             let before = count_bookmarks(&node);
-            retain_new_bookmarks(&mut node, &existing_urls);
+            retain_new_bookmarks(&mut node, &mut existing_urls);
             let after = count_bookmarks(&node);
             added += after;
             skipped += before - after;
             if !node.is_folder() || !node.children.is_empty() {
-                existing_urls.extend(node_url_list(&node).into_iter().map(str::to_string));
                 self.roots.push(self.with_fresh_ids(node));
             }
         }
@@ -878,36 +877,19 @@ fn count_bookmarks(node: &BookmarkNode) -> usize {
     usize::from(node.url.is_some()) + node.children.iter().map(count_bookmarks).sum::<usize>()
 }
 
-fn node_url_list(node: &BookmarkNode) -> Vec<&str> {
-    let mut urls = Vec::new();
-    if let Some(url) = node.url.as_deref() {
-        urls.push(url);
+fn retain_new_bookmarks(node: &mut BookmarkNode, seen: &mut std::collections::HashSet<String>) {
+    if let Some(url) = node.url.clone() {
+        if !seen.insert(url) {
+            node.children.clear();
+            node.url = None;
+            node.title.clear();
+        }
     }
-    for child in &node.children {
-        urls.extend(node_url_list(child));
-    }
-    urls
-}
-
-fn retain_new_bookmarks(node: &mut BookmarkNode, existing: &std::collections::HashSet<String>) {
-    if node
-        .url
-        .as_deref()
-        .is_some_and(|url| existing.contains(url))
-    {
-        node.children.clear();
-        node.url = None;
-        node.title.clear();
-    }
-    node.children.retain(|child| {
-        child
-            .url
-            .as_deref()
-            .is_none_or(|url| !existing.contains(url))
-    });
     for child in &mut node.children {
-        retain_new_bookmarks(child, existing);
+        retain_new_bookmarks(child, seen);
     }
+    node.children
+        .retain(|child| child.url.is_some() || child.is_folder() && !child.children.is_empty());
 }
 
 pub fn bookmarks_path() -> PathBuf {
@@ -1460,6 +1442,20 @@ mod tests {
         .unwrap();
         let (added, skipped) = store.merge(one);
         assert_eq!((added, skipped), (1, 1));
+    }
+
+    #[test]
+    fn bookmark_merge_deduplicates_within_one_imported_folder() {
+        let mut store = BookmarkStore::default();
+        let incoming = BookmarkStore::from_json(
+            r#"{"version":2,"roots":[{"id":"folder","title":"Folder","url":null,"children":[
+                {"id":"a","title":"A","url":"https://same.test/","children":[]},
+                {"id":"b","title":"B","url":"https://same.test/","children":[]}]}]}"#,
+        )
+        .unwrap();
+        let (added, skipped) = store.merge(incoming);
+        assert_eq!((added, skipped), (1, 1));
+        assert_eq!(store.flatten().len(), 1);
     }
 
     #[test]
