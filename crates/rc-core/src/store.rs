@@ -6,6 +6,7 @@
 //! rewriting `prefs.json` with only the keys it happened to know about.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::{data_dir, SEARCH_ENGINES};
@@ -17,6 +18,12 @@ fn write_atomic(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 // ---------------------------------------------------------------- preferences
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct NewTabShortcut {
+    pub title: String,
+    pub url: String,
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -38,6 +45,12 @@ pub struct Prefs {
     pub restore_session: bool,
     pub startup_mode: crate::features::StartupMode,
     pub startup_urls: Vec<String>,
+    pub new_tab_shortcuts: Vec<NewTabShortcut>,
+    pub new_tab_background: String,
+    pub new_tab_layout: String,
+    pub new_tab_show_shortcuts: bool,
+    pub new_tab_show_favorites: bool,
+    pub shortcuts: BTreeMap<String, String>,
     /// User-defined search engines, in addition to the built-in list.
     pub engines: Vec<crate::features::CustomEngine>,
     pub show_bookmarks: bool,
@@ -63,6 +76,12 @@ impl Default for Prefs {
             restore_session: true,
             startup_mode: crate::features::StartupMode::NewTab,
             startup_urls: Vec::new(),
+            new_tab_shortcuts: Vec::new(),
+            new_tab_background: String::new(),
+            new_tab_layout: "centered".to_string(),
+            new_tab_show_shortcuts: true,
+            new_tab_show_favorites: true,
+            shortcuts: default_shortcuts(),
             engines: Vec::new(),
             show_bookmarks: true,
             // Same default as the GTK build (HOME + search are Google).
@@ -114,6 +133,15 @@ impl Prefs {
         }
         p.zoom = p.zoom.clamp(0.25, 5.0);
         p.startup_urls = crate::features::normalize_startup_urls(&p.startup_urls);
+        p.new_tab_shortcuts.retain(|shortcut| {
+            crate::features::safe_bookmark_url(&shortcut.url).is_some()
+                && !shortcut.title.trim().is_empty()
+        });
+        p.new_tab_shortcuts.truncate(12);
+        if !matches!(p.new_tab_layout.as_str(), "centered" | "compact") {
+            p.new_tab_layout = "centered".into();
+        }
+        p.shortcuts = validate_shortcuts(&p.shortcuts);
         p
     }
 
@@ -222,6 +250,44 @@ impl Prefs {
                     );
                 }
             }
+            "new_tab_shortcuts" => {
+                let Ok(shortcuts) = serde_json::from_value::<Vec<NewTabShortcut>>(value.clone())
+                else {
+                    return false;
+                };
+                self.new_tab_shortcuts = shortcuts
+                    .into_iter()
+                    .filter(|shortcut| {
+                        crate::features::safe_bookmark_url(&shortcut.url).is_some()
+                            && !shortcut.title.trim().is_empty()
+                    })
+                    .take(12)
+                    .collect();
+            }
+            "new_tab_background" => {
+                self.new_tab_background = value.as_str().unwrap_or("").to_string()
+            }
+            "new_tab_layout" => {
+                self.new_tab_layout = match value.as_str().unwrap_or("centered") {
+                    "compact" => "compact",
+                    _ => "centered",
+                }
+                .into()
+            }
+            "new_tab_show_shortcuts" => {
+                self.new_tab_show_shortcuts = value.as_bool().unwrap_or(self.new_tab_show_shortcuts)
+            }
+            "new_tab_show_favorites" => {
+                self.new_tab_show_favorites = value.as_bool().unwrap_or(self.new_tab_show_favorites)
+            }
+            "shortcuts" => {
+                let Ok(shortcuts) =
+                    serde_json::from_value::<BTreeMap<String, String>>(value.clone())
+                else {
+                    return false;
+                };
+                self.shortcuts = validate_shortcuts(&shortcuts);
+            }
             "show_bookmarks" => {
                 self.show_bookmarks = value.as_bool().unwrap_or(self.show_bookmarks)
             }
@@ -241,6 +307,135 @@ impl Prefs {
     }
 }
 
+pub fn default_shortcuts() -> BTreeMap<String, String> {
+    [
+        ("new_tab", "Ctrl+T"),
+        ("reopen", "Ctrl+Shift+T"),
+        ("close_tab", "Ctrl+W"),
+        ("focus_url", "Ctrl+L"),
+        ("reload", "Ctrl+R"),
+        ("find", "Ctrl+F"),
+        ("bookmark", "Ctrl+D"),
+        ("next_tab", "Ctrl+Tab"),
+        ("previous_tab", "Ctrl+Shift+Tab"),
+        ("zoom_in", "Ctrl++"),
+        ("zoom_out", "Ctrl+-"),
+        ("zoom_reset", "Ctrl+0"),
+        ("quit", "Ctrl+Q"),
+    ]
+    .into_iter()
+    .map(|(action, shortcut)| (action.into(), shortcut.into()))
+    .collect()
+}
+
+pub fn validate_shortcuts(input: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let defaults = default_shortcuts();
+    let mut validated = BTreeMap::new();
+    let mut used = std::collections::HashSet::new();
+    for action in defaults.keys() {
+        let candidate = input
+            .get(action)
+            .filter(|binding| parse_shortcut(binding).is_some());
+        let fallback = defaults.get(action).expect("known shortcut action");
+        if (candidate.is_none() || candidate == Some(fallback))
+            && used.insert(fallback.to_lowercase())
+        {
+            validated.insert(action.clone(), fallback.clone());
+        }
+    }
+    for action in defaults.keys() {
+        if validated.contains_key(action) {
+            continue;
+        }
+        let Some(candidate) = input
+            .get(action)
+            .filter(|binding| parse_shortcut(binding).is_some())
+        else {
+            continue;
+        };
+        if used.insert(candidate.to_lowercase()) {
+            validated.insert(action.clone(), candidate.clone());
+        } else if let Some(fallback) = defaults.get(action) {
+            if used.insert(fallback.to_lowercase()) {
+                validated.insert(action.clone(), fallback.clone());
+            }
+        }
+    }
+    validated
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedShortcut {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub key: String,
+}
+
+pub fn parse_shortcut(raw: &str) -> Option<ParsedShortcut> {
+    let plus_key = raw.trim().ends_with("++");
+    let normalized = if plus_key {
+        raw.trim().trim_end_matches('+').to_string()
+    } else {
+        raw.trim().to_string()
+    };
+    let mut parts: Vec<String> = normalized
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect();
+    if plus_key {
+        parts.push("+".into());
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut alt = false;
+    let mut key = None;
+    for part in parts {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => ctrl = true,
+            "shift" => shift = true,
+            "alt" => alt = true,
+            value if key.is_none() => key = Some(value.to_string()),
+            _ => return None,
+        }
+    }
+    let key = key?;
+    if key.len() > 1 && !matches!(key.as_str(), "tab" | "escape" | "enter" | "f1" | "f5") {
+        return None;
+    }
+    if !(ctrl || shift || alt || key.starts_with('f')) {
+        return None;
+    }
+    Some(ParsedShortcut {
+        ctrl,
+        shift,
+        alt,
+        key,
+    })
+}
+
+pub fn shortcut_action(
+    shortcuts: &BTreeMap<String, String>,
+    key: &str,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+) -> Option<String> {
+    shortcuts.iter().find_map(|(action, binding)| {
+        let parsed = parse_shortcut(binding)?;
+        (parsed.ctrl == ctrl
+            && parsed.shift == shift
+            && parsed.alt == alt
+            && parsed.key.eq_ignore_ascii_case(key))
+        .then(|| action.clone())
+    })
+}
+
 // ------------------------------------------------------------------ bookmarks
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -256,6 +451,7 @@ pub struct BookmarkNode {
     pub title: String,
     pub url: Option<String>,
     pub favicon: Option<String>,
+    pub favorite: bool,
     pub children: Vec<BookmarkNode>,
 }
 
@@ -270,6 +466,7 @@ impl BookmarkNode {
             title: title.into(),
             url: Some(url.into()),
             favicon: None,
+            favorite: false,
             children: Vec::new(),
         }
     }
@@ -280,6 +477,7 @@ impl BookmarkNode {
             title: title.into(),
             url: None,
             favicon: None,
+            favorite: false,
             children: Vec::new(),
         }
     }
@@ -340,6 +538,12 @@ impl BookmarkStore {
     pub fn flatten(&self) -> Vec<Bookmark> {
         let mut out = Vec::new();
         Self::flatten_nodes(&self.roots, &mut out);
+        out
+    }
+
+    pub fn favorite_bookmarks(&self) -> Vec<Bookmark> {
+        let mut out = Vec::new();
+        collect_favorites(&self.roots, &mut out);
         out
     }
 
@@ -456,6 +660,17 @@ impl BookmarkStore {
             return false;
         };
         node.favicon = favicon;
+        true
+    }
+
+    pub fn set_favorite(&mut self, id: &str, favorite: bool) -> bool {
+        let Some(node) = self.find_mut(id) else {
+            return false;
+        };
+        if node.is_folder() {
+            return false;
+        }
+        node.favorite = favorite;
         true
     }
 
@@ -590,7 +805,19 @@ fn collect_url_ids(nodes: &[BookmarkNode], url: &str, ids: &mut Vec<String>) {
         if node.url.as_deref() == Some(url) {
             ids.push(node.id.clone());
         }
+
         collect_url_ids(&node.children, url, ids);
+    }
+}
+
+fn collect_favorites(nodes: &[BookmarkNode], out: &mut Vec<Bookmark>) {
+    for node in nodes {
+        if node.favorite {
+            if let Some(bookmark) = node.leaf() {
+                out.push(bookmark);
+            }
+        }
+        collect_favorites(&node.children, out);
     }
 }
 
@@ -984,6 +1211,18 @@ mod tests {
             crate::features::StartupMode::MultiplePages
         );
         assert_eq!(prefs.startup_urls, vec!["https://one.test/"]);
+    }
+
+    #[test]
+    fn keyboard_shortcuts_are_parsed_and_conflicts_repaired() {
+        assert_eq!(
+            shortcut_action(&default_shortcuts(), "+", true, false, false),
+            Some("zoom_in".into())
+        );
+        let mut custom = default_shortcuts();
+        custom.insert("close_tab".into(), "Ctrl+T".into());
+        let repaired = validate_shortcuts(&custom);
+        assert_ne!(repaired["close_tab"], repaired["new_tab"]);
     }
 
     #[test]

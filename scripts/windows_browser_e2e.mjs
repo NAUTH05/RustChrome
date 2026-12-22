@@ -370,6 +370,67 @@ try {
     "only the selected controller remains visible after creation",
   );
 
+  const originalTabId = loadingSelection.ids[0];
+  const newTabId = loadingSelection.ids[1];
+  await send({ cmd: "bookmarktab", id: originalTabId });
+  const bookmarkNode = await until("bookmark created from tab command", async () => {
+    const state = await evaluate(await ui(), "window.__rustChromeState");
+    return state.bookmark_tree.find((node) => node.url?.includes("/ok?tab=original"));
+  });
+  await send({ cmd: "bookmarkfavorite", target: bookmarkNode.id, allow: true });
+  await until("bookmark favorite enabled", async () => {
+    const state = await evaluate(await ui(), "window.__rustChromeState");
+    return state.bookmark_tree.some((node) =>
+      node.id === bookmarkNode.id && node.favorite);
+  });
+  await send({
+    cmd: "setpref",
+    key: "new_tab_shortcuts",
+    value: [{ title: "Daily", url: `${base}/ok?shortcut=1` }],
+  });
+  await send({
+    cmd: "setpref",
+    key: "shortcuts",
+    value: { new_tab: "Alt+N" },
+  });
+  const newTabReady = await until("custom new-tab shortcuts and favorites", async () => {
+    return await evaluate(newTarget, `(() => {
+      const links = [...document.querySelectorAll(".shortcut")];
+      return links.some(link => link.textContent.includes("Daily")) &&
+        links.some(link => link.textContent.includes("ok")) && links.length;
+    })()`);
+  });
+  check(newTabReady >= 2, "new tab renders configured local shortcuts and favorite websites");
+  const shortcutBefore = await evaluate(
+    await ui(),
+    "document.querySelectorAll('#tabs .tab').length",
+  );
+  await evaluate(
+    await ui(),
+    `document.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "n", altKey: true, bubbles: true
+    }))`,
+  );
+  const shortcutAfter = await until("custom keyboard shortcut", async () => {
+    const count = await evaluate(
+      await ui(),
+      "document.querySelectorAll('#tabs .tab').length",
+    );
+    return count > shortcutBefore && count;
+  });
+  check(shortcutAfter === shortcutBefore + 1, "custom keyboard shortcuts dispatch one browser action");
+  const shortcutActiveId = await evaluate(
+    await ui(),
+    "Number(document.querySelector('#tabs .tab.active')?.dataset.id || 0)",
+  );
+  await send({ cmd: "closetab", id: shortcutActiveId });
+  await send({ cmd: "activate", id: newTabId });
+  const settingCategories = await evaluate(
+    await ui(),
+    "document.querySelectorAll('[data-settings-section]').length",
+  );
+  check(settingCategories >= 13, "settings expose all requested categories", `categories=${settingCategories}`);
+
   await navigate(`${base}/ok?tab=new`);
   await until("new tab URL", async () => {
     const current = (await targets()).find((target) => target.id === newTarget.id);
@@ -424,6 +485,75 @@ try {
     "closing a tab left of the active tab preserves the active ID",
   );
 
+  const contextTabId = activeAfterLeftClose;
+  await evaluate(
+    await ui(),
+    `document.querySelector("#tabs .tab.active").dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, clientX: 40, clientY: 40 })
+    )`,
+  );
+  const contextLabels = await evaluate(
+    await ui(),
+    `[...document.querySelectorAll("#panel-tab-context .item")].map(item => item.textContent)`,
+  );
+  check(
+    [
+      "Reload", "Duplicate tab", "Pin tab", "Mute tab", "Close other tabs",
+      "Close tabs to the right", "Bookmark tab", "Copy page URL",
+    ].every((label) => contextLabels.includes(label)),
+    "tab right-click menu exposes complete tab actions",
+  );
+  await evaluate(
+    await ui(),
+    `document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`,
+  );
+
+  await send({ cmd: "mutetab", id: contextTabId, allow: true });
+  const muted = await until("target tab muted", async () => {
+    const tabs = await evaluate(await ui(), "window.__rustChromeState.tabs");
+    return tabs.find((tab) => tab.id === contextTabId)?.muted;
+  });
+  check(muted, "mute affects only the requested tab");
+  await send({ cmd: "mutetab", id: contextTabId, allow: false });
+  await send({ cmd: "duplicatetab", id: contextTabId });
+  const duplicate = await until("duplicated tab active", async () => {
+    const tabs = await evaluate(await ui(), "window.__rustChromeState.tabs");
+    return tabs.find((tab) => tab.active && tab.id !== contextTabId);
+  });
+  check(
+    duplicate && duplicate.url === (await evaluate(await ui(),
+      `window.__rustChromeState.tabs.find(tab => tab.id === ${contextTabId}).url`)),
+    "duplicate tab preserves the target URL with a new ID",
+  );
+  await send({ cmd: "tabpin", id: duplicate.id, allow: true });
+  await send({ cmd: "closeothers", id: duplicate.id });
+  const onlyPinned = await until("close others protects pinned target", async () => {
+    const tabs = await evaluate(await ui(), "window.__rustChromeState.tabs");
+    return tabs.length === 1 && tabs[0].id === duplicate.id && tabs[0].pinned && tabs;
+  });
+  check(onlyPinned.length === 1, "Close other tabs preserves the pinned target");
+  await send({ cmd: "tabpin", id: duplicate.id, allow: false });
+
+  await send({ cmd: "newtab" });
+  await send({ cmd: "newtab" });
+  const rightIds = await until("right-close tabs ready", async () => {
+    const tabs = await evaluate(await ui(), "window.__rustChromeState.tabs");
+    return tabs.length === 3 && tabs.map((tab) => tab.id);
+  });
+  await send({ cmd: "tabpin", id: rightIds[2], allow: true });
+  await send({ cmd: "closeright", id: rightIds[0] });
+  const rightClose = await until("right close protects pinned tab", async () => {
+    const tabs = await evaluate(await ui(), "window.__rustChromeState.tabs");
+    return tabs.length === 2 &&
+      tabs.some((tab) => tab.id === rightIds[2] && tab.pinned) &&
+      tabs;
+  });
+  check(
+    rightClose.every((tab) => tab.id !== rightIds[1]),
+    "Close tabs to the right skips pinned tabs",
+  );
+  await send({ cmd: "tabpin", id: rightIds[2], allow: false });
+
   for (let cycle = 0; cycle < 10; cycle++) {
     await send({ cmd: "newtab" });
     await until("rapid tab appears", async () => {
@@ -431,7 +561,7 @@ try {
         await ui(),
         `[...document.querySelectorAll("#tabs .tab")].map(t => Number(t.dataset.id))`,
       );
-      return tabs.length > 3;
+      return tabs.length > 2;
     });
     await evaluate(
       await ui(),

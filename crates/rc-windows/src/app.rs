@@ -23,10 +23,11 @@ use webview2_com::{
     DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
     ExecuteScriptCompletedHandler, FaviconChangedEventHandler, FrameCreatedEventHandler,
     FramePermissionRequestedEventHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
-    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, ScreenCaptureStartingEventHandler,
-    SourceChangedEventHandler, WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, IsMutedChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    ScreenCaptureStartingEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
+    WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -1133,6 +1134,19 @@ impl App {
                 ));
                 let mut token = 0;
                 let _ = wv8.add_IsDocumentPlayingAudioChanged(&h, &mut token);
+                let h = IsMutedChangedEventHandler::create(Box::new(move |sender, _args| {
+                    let Some(sender) =
+                        sender.and_then(|sender| sender.cast::<ICoreWebView2_8>().ok())
+                    else {
+                        return Ok(());
+                    };
+                    let mut muted = BOOL(0);
+                    let _ = sender.IsMuted(&mut muted);
+                    with_app(move |app| app.on_tab_muted_changed(id, muted.as_bool()));
+                    Ok(())
+                }));
+                let mut token = 0;
+                let _ = wv8.add_IsMutedChanged(&h, &mut token);
             }
 
             // -- keyboard
@@ -1649,6 +1663,33 @@ impl App {
         self.push_state();
     }
 
+    fn on_tab_muted_changed(&mut self, id: u64, muted: bool) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.muted = muted;
+        }
+        self.persist_session();
+        self.push_state();
+    }
+
+    fn set_tab_muted(&mut self, id: u64, muted: bool) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return;
+        };
+        let webview = tab.webview.clone();
+        if let Some(webview) = webview {
+            if let Ok(webview) = webview.cast::<ICoreWebView2_8>() {
+                unsafe {
+                    let _ = webview.SetIsMuted(muted);
+                }
+            }
+        }
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.muted = muted;
+        }
+        self.persist_session();
+        self.push_state();
+    }
+
     // ------------------------------------------------------------- navigation
 
     /// Render one of the internal pages the GTK build also has
@@ -1856,7 +1897,11 @@ impl App {
         let html = if self.probe.is_some() {
             rc_core::privacy::probe_html()
         } else {
-            pages::new_tab_html(&self.prefs.engine, &self.prefs.palette())
+            pages::new_tab_html(
+                &self.prefs,
+                &self.prefs.palette(),
+                &self.bookmarks.favorite_bookmarks(),
+            )
         };
         self.tabs[idx].wants = Some(String::new());
         self.tabs[idx].navigation_id = None;
@@ -2218,6 +2263,86 @@ impl App {
         self.tabs.insert(to, tab);
         self.persist_session();
         self.push_state();
+    }
+
+    fn duplicate_tab(&mut self, id: u64) {
+        let Some(record) =
+            self.tabs
+                .iter()
+                .find(|tab| tab.id == id)
+                .map(|tab| features::SessionTab {
+                    url: tab.url.clone(),
+                    title: tab.title.clone(),
+                    muted: tab.muted,
+                    ..features::SessionTab::default()
+                })
+        else {
+            return;
+        };
+        self.new_tab_record(record, true);
+    }
+
+    fn reload_tab(&mut self, id: u64) {
+        if let Some(webview) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .and_then(|tab| tab.webview.clone())
+        {
+            unsafe {
+                let _ = webview.Reload();
+            }
+        }
+    }
+
+    fn bookmark_tab(&mut self, id: u64) {
+        let Some((title, url)) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| (tab.title.clone(), tab.url.clone()))
+        else {
+            return;
+        };
+        if features::safe_bookmark_url(&url).is_none() {
+            return;
+        }
+        if self.bookmarks.contains_url(&url) {
+            self.bookmarks.remove_url(&url);
+        } else {
+            let title = if title.is_empty() { url.clone() } else { title };
+            let _ = self.bookmarks.add_bookmark(None, title, url);
+        }
+        if let Err(error) = store::save_bookmark_store(&self.bookmarks) {
+            self.notice = Some(format!("Save bookmark failed: {error}"));
+        }
+        self.push_state();
+    }
+
+    fn close_other_tabs(&mut self, keep_id: u64) {
+        let ids: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.id != keep_id && !tab.pinned)
+            .map(|tab| tab.id)
+            .collect();
+        for id in ids.into_iter().rev() {
+            self.close_tab(id);
+        }
+    }
+
+    fn close_tabs_to_right(&mut self, id: u64) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let ids: Vec<u64> = self.tabs[index + 1..]
+            .iter()
+            .filter(|tab| !tab.pinned)
+            .map(|tab| tab.id)
+            .collect();
+        for id in ids.into_iter().rev() {
+            self.close_tab(id);
+        }
     }
 
     fn reopen_closed(&mut self) {
@@ -2622,6 +2747,18 @@ impl App {
                 }
                 self.relayout();
             }
+            "new_tab_shortcuts"
+            | "new_tab_background"
+            | "new_tab_layout"
+            | "new_tab_show_shortcuts"
+            | "new_tab_show_favorites" => {
+                let index = self.active_index();
+                if self.tabs.get(index).is_some_and(|tab| {
+                    tab.is_new_tab || (tab.title == "New Tab" && tab.url.starts_with("data:"))
+                }) {
+                    self.show_new_tab(index);
+                }
+            }
             _ => {}
         }
     }
@@ -2892,6 +3029,7 @@ impl App {
                     "pinned": t.pinned,
                     "muted": t.muted,
                     "favicon": t.favicon,
+                    "url": t.url,
                     "media": {
                         "audio": t.media_audio,
                         "video": t.media_video,
@@ -3061,6 +3199,12 @@ impl App {
                     features::StartupMode::MultiplePages => "multiple_pages",
                 },
                 "startup_urls": self.prefs.startup_urls,
+                "new_tab_shortcuts": self.prefs.new_tab_shortcuts,
+                "new_tab_background": self.prefs.new_tab_background,
+                "new_tab_layout": self.prefs.new_tab_layout,
+                "new_tab_show_shortcuts": self.prefs.new_tab_show_shortcuts,
+                "new_tab_show_favorites": self.prefs.new_tab_show_favorites,
+                "shortcuts": self.prefs.shortcuts,
                 "show_bookmarks": self.prefs.show_bookmarks,
                 "engine": self.prefs.engine,
                 "zoom": self.prefs.zoom,
@@ -3174,11 +3318,42 @@ impl App {
                 let id = msg.id.unwrap_or(0);
                 self.close_tab(id);
             }
+            "duplicatetab" => {
+                self.duplicate_tab(msg.id.unwrap_or(0));
+            }
+            "reloadtab" => {
+                self.reload_tab(msg.id.unwrap_or(0));
+            }
+            "mutetab" => {
+                self.set_tab_muted(msg.id.unwrap_or(0), msg.allow.unwrap_or(true));
+            }
+            "closeothers" => {
+                self.close_other_tabs(msg.id.unwrap_or(0));
+            }
+            "closeright" => {
+                self.close_tabs_to_right(msg.id.unwrap_or(0));
+            }
+            "bookmarktab" => {
+                self.bookmark_tab(msg.id.unwrap_or(0));
+            }
+            "bookmarkfavorite" => {
+                let target = msg.target.unwrap_or_default();
+                let result = self
+                    .bookmarks
+                    .set_favorite(&target, msg.allow.unwrap_or(true));
+                self.save_bookmark_change(if result {
+                    Ok(())
+                } else {
+                    Err("Bookmark was not found or is a folder".into())
+                });
+            }
             "activate" => {
                 if let Some(id) = msg.id {
                     self.activate(id);
                 }
             }
+            "nexttab" => self.cycle_tab(1),
+            "previoustab" => self.cycle_tab(-1),
             "tabpin" => {
                 if let Some(id) = msg.id {
                     self.set_tab_pinned(id, msg.allow.unwrap_or(true));
@@ -3685,79 +3860,17 @@ impl App {
         const SUB: u32 = 0x6D;
         const ZERO: u32 = 0x30;
 
-        if ctrl && shift && (vk == 0x54 || vk == 0x09) {
-            // Ctrl+Shift+T (reopen) / Ctrl+Shift+Tab (previous tab)
-            if vk == 0x54 {
-                self.reopen_closed();
-            } else {
-                self.cycle_tab(-1);
-            }
-            return true;
-        }
-        if ctrl && !shift {
-            match vk {
-                0x54 => {
-                    self.new_tab(None, true);
-                    return true;
-                }
-                0x57 => {
-                    let id = self
-                        .tabs
-                        .get(self.active_index())
-                        .map(|t| t.id)
-                        .unwrap_or(0);
-                    if id != 0 {
-                        self.close_tab(id);
-                    }
-                    return true;
-                }
-                0x4C => {
-                    self.focus_omnibox();
-                    return true;
-                }
-                0x52 => {
-                    self.with_active(|wv| unsafe {
-                        let _ = wv.Reload();
-                    });
-                    return true;
-                }
-                0x46 => {
-                    self.find_open = true;
-                    self.push_state();
-                    return true;
-                }
-                0x44 => {
-                    self.toggle_bookmark();
-                    return true;
-                }
-                TAB => {
-                    self.cycle_tab(1);
-                    return true;
-                }
-                PLUS | ADD => {
-                    let base = self
-                        .tabs
-                        .get(self.active_index())
-                        .map(|t| t.zoom)
-                        .unwrap_or(1.0);
-                    self.set_zoom(base + 0.1);
-                    return true;
-                }
-                MINUS | SUB => {
-                    let base = self
-                        .tabs
-                        .get(self.active_index())
-                        .map(|t| t.zoom)
-                        .unwrap_or(1.0);
-                    self.set_zoom(base - 0.1);
-                    return true;
-                }
-                ZERO => {
-                    self.set_zoom(1.0);
-                    return true;
-                }
-                _ => {}
-            }
+        let key = match vk {
+            TAB => "tab".to_string(),
+            PLUS | ADD => "+".to_string(),
+            MINUS | SUB => "-".to_string(),
+            ZERO => "0".to_string(),
+            0x41..=0x5a => ((vk as u8) as char).to_ascii_lowercase().to_string(),
+            _ => String::new(),
+        };
+        if let Some(action) = store::shortcut_action(&self.prefs.shortcuts, &key, ctrl, shift, alt)
+        {
+            return self.run_keyboard_action(&action);
         }
         if !ctrl && !alt {
             match vk {
@@ -3790,6 +3903,56 @@ impl App {
             return true;
         }
         false
+    }
+
+    fn run_keyboard_action(&mut self, action: &str) -> bool {
+        match action {
+            "new_tab" => self.new_tab(None, true),
+            "reopen" => self.reopen_closed(),
+            "close_tab" => {
+                let id = self
+                    .tabs
+                    .get(self.active_index())
+                    .map(|tab| tab.id)
+                    .unwrap_or(0);
+                if id != 0 {
+                    self.close_tab(id);
+                }
+            }
+            "focus_url" => self.focus_omnibox(),
+            "reload" => self.with_active(|webview| unsafe {
+                let _ = webview.Reload();
+            }),
+            "find" => {
+                self.find_open = true;
+                self.push_state();
+            }
+            "bookmark" => self.toggle_bookmark(),
+            "next_tab" => self.cycle_tab(1),
+            "previous_tab" => self.cycle_tab(-1),
+            "zoom_in" => {
+                let current = self
+                    .tabs
+                    .get(self.active_index())
+                    .map(|tab| tab.zoom)
+                    .unwrap_or(1.0);
+                self.set_zoom(current + 0.1);
+            }
+            "zoom_out" => {
+                let current = self
+                    .tabs
+                    .get(self.active_index())
+                    .map(|tab| tab.zoom)
+                    .unwrap_or(1.0);
+                self.set_zoom(current - 0.1);
+            }
+            "zoom_reset" => self.set_zoom(1.0),
+            "quit" => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
+            _ => return false,
+        }
+        true
     }
 
     fn focus_omnibox(&mut self) {

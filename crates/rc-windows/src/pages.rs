@@ -4,8 +4,8 @@
 //! (src/main.rs) including its dark-mode colour substitutions, so the two
 //! builds open on the same page.
 
-use rc_core::store::{BookmarkNode, BookmarkStore};
-use rc_core::{search_template, SEARCH_ENGINES};
+use rc_core::store::{Bookmark, BookmarkNode, BookmarkStore, Prefs};
+use rc_core::SEARCH_ENGINES;
 use std::path::PathBuf;
 
 fn esc(s: &str) -> String {
@@ -20,8 +20,13 @@ fn wordmark() -> &'static str {
     r#"<div class="logo"><span style="color:#4285f4">G</span><span style="color:#ea4335">o</span><span style="color:#fbbc05">o</span><span style="color:#4285f4">g</span><span style="color:#34a853">l</span><span style="color:#ea4335">e</span></div>"#
 }
 
-pub fn new_tab_html(engine: &str, palette: &rc_core::themes::Palette) -> String {
-    let template = search_template(engine);
+pub fn new_tab_html(
+    prefs: &Prefs,
+    palette: &rc_core::themes::Palette,
+    favorites: &[Bookmark],
+) -> String {
+    let engine = &prefs.engine;
+    let template = prefs.template_for(engine);
     let label = SEARCH_ENGINES
         .iter()
         .find(|e| e.0 == engine)
@@ -43,12 +48,46 @@ pub fn new_tab_html(engine: &str, palette: &rc_core::themes::Palette) -> String 
     // The theme palette, expanded into the dimensions the page template takes:
     // (bg, fg, field, field_border, btn_bg, btn_fg, foot).
     let (bg, fg, field, field_border, btn_bg, btn_fg, foot) = palette.new_tab_colors();
+    let mut shortcut_items = String::new();
+    if prefs.new_tab_show_shortcuts {
+        for shortcut in &prefs.new_tab_shortcuts {
+            shortcut_items.push_str(&format!(
+                "<a class=shortcut href=\"{}\"><span class=shortcut-icon>{}</span><span>{}</span></a>",
+                esc(&shortcut.url),
+                esc(shortcut.title.chars().next().unwrap_or('•').to_string().as_str()),
+                esc(&shortcut.title)
+            ));
+        }
+    }
+    let mut favorite_items = String::new();
+    if prefs.new_tab_show_favorites {
+        for favorite in favorites.iter().take(12) {
+            favorite_items.push_str(&format!(
+                "<a class=shortcut href=\"{}\"><span class=shortcut-icon>{}</span><span>{}</span></a>",
+                esc(&favorite.url),
+                esc(favorite.title.chars().next().unwrap_or('★').to_string().as_str()),
+                esc(&favorite.title)
+            ));
+        }
+    }
+    let shortcuts = if shortcut_items.is_empty() {
+        String::new()
+    } else {
+        format!("<section><h2>Shortcuts</h2><div class=shortcuts>{shortcut_items}</div></section>")
+    };
+    let favorite_section = if favorite_items.is_empty() {
+        String::new()
+    } else {
+        format!("<section><h2>Favorites</h2><div class=shortcuts>{favorite_items}</div></section>")
+    };
+    let background = local_background_css(&prefs.new_tab_background);
+    let layout = esc(&prefs.new_tab_layout);
 
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>New Tab</title><style>
 *{{box-sizing:border-box}}
 body{{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;
-font-family:arial,sans-serif;background:{bg};color:{fg}}}
+font-family:arial,sans-serif;background:{bg};color:{fg};{background}}}
 .logo{{font-size:72px;letter-spacing:-4px;font-weight:500;margin-bottom:26px;user-select:none}}
 form{{width:min(584px,86vw)}}
 input{{width:100%;height:46px;background:{field};color:{fg};border:1px solid {field_border};border-radius:24px;padding:0 20px;font-size:16px;outline:none}}
@@ -59,11 +98,20 @@ padding:10px 18px;cursor:pointer}}
 button:hover{{box-shadow:0 1px 1px rgba(0,0,0,.1);border-color:{field_border}}}
 .foot{{position:fixed;bottom:20px;font-size:12px;color:{foot}}}
 a{{color:#1a73e8;text-decoration:none}}
-</style></head><body>
+main{{width:min(760px,92vw);text-align:center;padding:30px 0 70px}}
+body.compact main{{padding-top:20px}}body.compact .logo{{font-size:48px;margin-bottom:18px}}
+section{{margin-top:24px;text-align:left}}h2{{font-size:12px;color:{foot};font-weight:600;margin:0 0 10px;text-transform:uppercase;letter-spacing:.08em}}
+.shortcuts{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}}
+.shortcut{{display:flex;align-items:center;gap:9px;padding:9px 11px;border-radius:8px;background:color-mix(in srgb,{field} 88%,transparent);color:{fg};overflow:hidden}}
+.shortcut:hover{{outline:1px solid {field_border}}}.shortcut span:last-child{{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+.shortcut-icon{{width:24px;height:24px;border-radius:7px;background:{btn_bg};color:{btn_fg};display:grid;place-items:center;flex:0 0 auto;font-weight:700}}
+</style></head><body class="{layout}"><main>
 {logo}
 <form id="f"><input id="q" autofocus placeholder="Search Google or type a URL" autocomplete="off"></form>
 <div class="btns"><button id="sb">{search_label}</button><button id="lucky">I'm Feeling Lucky</button></div>
+{shortcuts}{favorite_section}
 <div class="foot">RustChrome v{version} &middot; <a href="https://github.com/RustChrome/RustChrome">github</a></div>
+ </main>
 <script>
 const TEMPLATE = {template_json};
 const ROOT = {root_json};
@@ -87,7 +135,7 @@ document.getElementById('lucky').addEventListener('click', () => {{
 </script>
 </body></html>"#,
         version = env!("CARGO_PKG_VERSION"),
-        template_json = serde_json::to_string(template).unwrap_or_else(|_| "\"\"".into()),
+        template_json = serde_json::to_string(&template).unwrap_or_else(|_| "\"\"".into()),
         root_json = serde_json::to_string(
             template
                 .split('/')
@@ -98,6 +146,60 @@ document.getElementById('lucky').addEventListener('click', () => {{
         )
         .unwrap_or_else(|_| "\"\"".into()),
     )
+}
+
+fn local_background_css(raw: &str) -> String {
+    let path = std::path::Path::new(raw.trim());
+    if raw.trim().is_empty() || !path.is_file() {
+        return String::new();
+    }
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => return String::new(),
+    };
+    let metadata = std::fs::metadata(path).ok();
+    if metadata.is_none_or(|metadata| metadata.len() > 2 * 1024 * 1024) {
+        return String::new();
+    }
+    let bytes = std::fs::read(path).ok();
+    bytes
+        .map(|bytes| {
+            format!(
+                "background-image:linear-gradient(rgba(0,0,0,.16),rgba(0,0,0,.16)),url('data:{mime};base64,{}');background-size:cover;background-position:center",
+                base64_encode(&bytes)
+            )
+        })
+        .unwrap_or_default()
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let value = u32::from(chunk[0]) << 16
+            | u32::from(*chunk.get(1).unwrap_or(&0)) << 8
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        out.push(ALPHABET[((value >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((value >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[((value >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(value & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
 }
 
 pub fn error_html(url: &str, message: &str, palette: &rc_core::themes::Palette) -> String {
@@ -208,4 +310,31 @@ td,th{{text-align:left;padding:10px 8px;border-bottom:1px solid #e8eaed}}
 <div class=box><b>Add one:</b> drop a <code>.js</code> file into<br><code>{dir}</code>, then use Settings &rarr; Userscripts &rarr; Reload.</div></body></html>"#,
         dir = esc(dir),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_tab_renders_local_shortcuts_without_unescaped_metadata() {
+        let prefs = Prefs {
+            new_tab_shortcuts: vec![rc_core::store::NewTabShortcut {
+                title: "<script>alert(1)</script>".into(),
+                url: "https://example.test/".into(),
+            }],
+            ..Default::default()
+        };
+        let html = new_tab_html(
+            &prefs,
+            &prefs.palette(),
+            &[Bookmark {
+                title: "Favorite".into(),
+                url: "https://favorite.test/".into(),
+            }],
+        );
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(html.contains("https://favorite.test/"));
+        assert!(!html.contains("<script>alert(1)</script>"));
+    }
 }

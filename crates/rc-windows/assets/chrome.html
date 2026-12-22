@@ -145,7 +145,7 @@
   .bm-folder { font-weight: 600; }
   #bookmark-overflow { flex: 0 0 auto; min-width: 30px; height: 28px; border-radius: 999px; }
   #bookmark-overflow:hover { background: var(--bm-hover); }
-  #panel-bookmarks, #panel-bookmark-context {
+  #panel-bookmarks, #panel-bookmark-context, #panel-tab-context {
     position: fixed; z-index: 30; min-width: 220px; max-width: min(420px, 92vw);
     max-height: min(520px, calc(100vh - 86px)); overflow: auto;
   }
@@ -200,6 +200,12 @@
   .sep { height: 1px; background: var(--sep); margin: 6px 0; }
 
   #panel-settings { top: 74px; right: 8px; width: 420px; max-height: 72vh; overflow: auto; }
+  .settings-nav {
+    position: sticky; top: 0; z-index: 2; display: flex; gap: 6px; padding: 6px 14px 10px;
+    background: var(--menu-bg); border-bottom: 1px solid var(--sep); overflow-x: auto;
+  }
+  .settings-nav button { flex: 0 0 auto; padding: 5px 8px; border-radius: 999px; background: var(--url-bg); font-size: 11px; }
+  .settings-section { margin: 18px 18px 4px; font-size: 12px; color: var(--btn-fg); text-transform: uppercase; letter-spacing: .08em; }
   .panel-head {
     display: flex; align-items: center; justify-content: space-between;
     padding: 14px 18px 8px; font-size: 15px; font-weight: 600; color: var(--menu-fg);
@@ -288,6 +294,7 @@
 
 <div id="panel-bookmarks" class="panel hidden" aria-label="Bookmarks menu"></div>
 <div id="panel-bookmark-context" class="panel hidden" aria-label="Bookmark actions"></div>
+<div id="panel-tab-context" class="panel hidden" aria-label="Tab actions"></div>
 
 <div id="panel-site" class="panel hidden">
   <div class="panel-head"><span>Site information</span><button class="fb" data-close="panel-site">✕</button></div>
@@ -336,17 +343,57 @@
 
 <div id="panel-settings" class="panel hidden">
   <div class="panel-head"><span>Settings</span><button class="fb" data-close="panel-settings">✕</button></div>
+  <div class="settings-nav">
+    <button data-settings-section="settings-general">General</button>
+    <button data-settings-section="settings-startup">On startup</button>
+    <button data-settings-section="settings-appearance">Appearance</button>
+    <button data-settings-section="settings-tabs">Tabs</button>
+    <button data-settings-section="settings-bookmarks">Bookmarks</button>
+    <button data-settings-section="settings-search">Search engines</button>
+    <button data-settings-section="settings-extensions">Extensions</button>
+    <button data-settings-section="settings-privacy">Privacy & security</button>
+    <button data-settings-section="settings-permissions">Site permissions</button>
+    <button data-settings-section="settings-downloads">Downloads</button>
+    <button data-settings-section="settings-performance">Performance</button>
+    <button data-settings-section="settings-shortcuts">Keyboard shortcuts</button>
+    <button data-settings-section="settings-about">About</button>
+  </div>
 
+  <h2 class="settings-section" id="settings-general">General</h2>
   <div class="row">
     <div><div class="label">Search engine</div><div class="hint">Used by the address bar and the new tab page</div></div>
     <select id="engine"></select>
   </div>
 
+  <h2 class="settings-section" id="settings-appearance">Appearance</h2>
+  <div class="row">
+    <div><div class="label">Force dark pages</div><div class="hint">Invert ordinary page colors locally</div></div>
+    <button class="toggle" data-pref="force_dark"></button>
+  </div>
+  <div class="row">
+    <div><div class="label">New-tab layout</div><div class="hint">Local shortcuts and favorites only</div></div>
+    <select id="newtab-layout"><option value="centered">Comfortable</option><option value="compact">Compact</option></select>
+  </div>
+  <div class="row">
+    <div><div class="label">Local background</div><div class="hint">PNG, JPEG or WebP up to 2 MB; never uploaded</div></div>
+    <input id="newtab-background" placeholder="C:\path\background.png" style="width:210px;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+  </div>
+  <div class="row"><div><div class="label">Show new-tab shortcuts</div></div><button class="toggle" data-pref="new_tab_show_shortcuts"></button></div>
+  <div class="row"><div><div class="label">Show favorite websites</div></div><button class="toggle" data-pref="new_tab_show_favorites"></button></div>
+  <div class="row">
+    <input id="shortcut-title" placeholder="Shortcut name" style="width:110px;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+    <input id="shortcut-url" placeholder="https://example.com/" style="flex:1;min-width:0;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+    <button class="link" id="shortcut-add">Add shortcut</button>
+  </div>
+  <div id="shortcut-list"></div>
+
+  <h2 class="settings-section" id="settings-privacy">Privacy and security</h2>
   <div class="row">
     <div><div class="label">Strict mode</div><div class="hint">Deny WebGL and remove WebRTC entirely. Breaks some sites; off by default.</div></div>
     <button class="toggle" data-pref="strict"></button>
   </div>
 
+  <h2 class="settings-section" id="settings-extensions">Extensions</h2>
   <div class="row">
     <div><div class="label">Userscripts</div><div class="hint" id="us-dir">—</div></div>
     <div style="display:flex;gap:10px">
@@ -356,6 +403,7 @@
   </div>
   <div id="userscript-list" class="list"></div>
 
+  <h2 class="settings-section" id="settings-tabs">Tabs</h2>
   <div class="row">
     <div><div class="label">Session</div><div class="hint">Private and Standard are isolated; switching closes every tab and starts blank</div></div>
     <select id="session-mode">
@@ -364,6 +412,7 @@
     </select>
   </div>
 
+  <h2 class="settings-section" id="settings-startup">On startup</h2>
   <div class="row">
     <div><div class="label">On startup</div><div class="hint">Configured pages are settings; Private history is never restored</div></div>
     <select id="startup-mode">
@@ -380,6 +429,7 @@
   </div>
   <div id="startup-url-list"></div>
 
+  <h2 class="settings-section" id="settings-bookmarks">Bookmarks</h2>
   <div class="row">
     <div><div class="label">Restore tabs after a crash</div><div class="hint">A clean exit closes them; only a crash brings them back</div></div>
     <button class="toggle" data-pref="restore_session"></button>
@@ -409,6 +459,7 @@
   </div>
   <div id="bookmark-manager"></div>
 
+  <h2 class="settings-section" id="settings-permissions">Site permissions</h2>
   <div class="row">
     <div><div class="label">Site rules</div><div class="hint">Everything is denied unless a rule allows it for that host</div></div>
   </div>
@@ -425,6 +476,7 @@
   </div>
   <div id="rule-list"></div>
 
+  <h2 class="settings-section" id="settings-search">Search engines</h2>
   <div class="row">
     <div><div class="label">Search engines</div><div class="hint">Template must contain {q}</div></div>
   </div>
@@ -436,12 +488,18 @@
   </div>
   <div id="eng-list"></div>
 
+  <h2 class="settings-section" id="settings-downloads">Downloads</h2>
   <div class="row">
     <div><div class="label">Downloads folder</div><div class="hint" id="dl-dir">—</div></div>
     <button class="link" data-act="downloads-folder">Open folder</button>
   </div>
 
+  <h2 class="settings-section" id="settings-performance">Performance</h2>
+  <div class="row"><div><div class="label">Smart memory saver</div><div class="hint">Off. Automatic tab suspension is not enabled when unsaved content cannot be proven safe.</div></div></div>
+  <h2 class="settings-section" id="settings-shortcuts">Keyboard shortcuts</h2>
+  <div id="shortcut-bindings"></div>
   <div class="sep"></div>
+  <h2 class="settings-section" id="settings-about">About</h2>
   <div class="row"><div><div class="label">RustChrome</div><div class="hint" id="about">—</div></div></div>
 </div>
 
@@ -597,6 +655,9 @@
       const url = prompt("Bookmark URL", node.url);
       if (url !== null) post({ cmd: "bookmarkedit", target: node.id, text: node.title, url });
     });
+    if (node.url) add(node.favorite ? "Remove favorite" : "Add to favorites", () => {
+      post({ cmd: "bookmarkfavorite", target: node.id, allow: !node.favorite });
+    });
     add("Delete", () => {
       if (confirm(`Delete "${node.title}"?`)) post({ cmd: "bookmarkdelete", target: node.id });
     }, true);
@@ -750,6 +811,61 @@
     renderNodes(nodes);
   }
 
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch (_) {
+      const input = document.createElement("textarea");
+      input.value = text;
+      input.style.position = "fixed";
+      input.style.opacity = "0";
+      document.body.appendChild(input);
+      input.select();
+      document.execCommand("copy");
+      input.remove();
+    }
+  }
+
+  function openTabContext(tab, x, y) {
+    const panel = $("panel-tab-context");
+    panel.textContent = "";
+    const add = (label, command, fields = {}, disabled = false) => {
+      const button = document.createElement("button");
+      button.className = "item";
+      button.textContent = label;
+      button.disabled = disabled;
+      button.addEventListener("click", () => {
+        post({ cmd: command, id: tab.id, ...fields });
+        closePanels();
+      });
+      panel.appendChild(button);
+    };
+    add("New tab", "newtab");
+    add("Reload", "reloadtab");
+    add("Duplicate tab", "duplicatetab");
+    add(tab.pinned ? "Unpin tab" : "Pin tab", "tabpin", { allow: !tab.pinned });
+    add(tab.muted ? "Unmute tab" : "Mute tab", "mutetab", { allow: !tab.muted });
+    add("Close tab", "closetab", {}, tab.pinned);
+    add("Close other tabs", "closeothers");
+    add("Close tabs to the right", "closeright");
+    add("Reopen closed tab", "reopen");
+    add("Bookmark tab", "bookmarktab");
+    const copy = document.createElement("button");
+    copy.className = "item";
+    copy.textContent = "Copy page URL";
+    copy.disabled = !tab.url;
+    copy.addEventListener("click", async () => {
+      await copyText(tab.url);
+      closePanels();
+      toast("Page URL copied");
+    });
+    panel.appendChild(copy);
+    openPanel("panel-tab-context");
+    panel.style.left = Math.max(8, Math.min(x, window.innerWidth - 240)) + "px";
+    panel.style.top = Math.max(48, Math.min(y, window.innerHeight - 360)) + "px";
+  }
+
   function render(s) {
     state = s;
     window.__rustChromeState = s;
@@ -804,7 +920,7 @@
       el.addEventListener("click", () => post({ cmd: "activate", id: t.id }));
       el.addEventListener("contextmenu", (event) => {
         event.preventDefault();
-        post({ cmd: "tabpin", id: t.id, allow: !t.pinned });
+        openTabContext(t, event.clientX, event.clientY);
       });
       el.addEventListener("dragstart", (event) => {
         event.dataTransfer.effectAllowed = "move";
@@ -884,6 +1000,54 @@
       }
     }
     if (sel.value !== s.prefs.engine) sel.value = s.prefs.engine;
+    $("newtab-layout").value = s.prefs.new_tab_layout || "centered";
+    if (document.activeElement !== $("newtab-background")) {
+      $("newtab-background").value = s.prefs.new_tab_background || "";
+    }
+    const shortcutList = $("shortcut-list");
+    if (!shortcutList.contains(document.activeElement)) {
+      shortcutList.textContent = "";
+      for (const [index, shortcut] of (s.prefs.new_tab_shortcuts || []).entries()) {
+        const row = document.createElement("div");
+        row.className = "row";
+        const label = document.createElement("div");
+        label.textContent = shortcut.title + " — " + shortcut.url;
+        label.className = "bookmark-tree-title";
+        const remove = document.createElement("button");
+        remove.className = "link";
+        remove.textContent = "Remove";
+        remove.addEventListener("click", () => post({
+          cmd: "setpref",
+          key: "new_tab_shortcuts",
+          value: (s.prefs.new_tab_shortcuts || []).filter((_, item) => item !== index),
+        }));
+        row.append(label, remove);
+        shortcutList.appendChild(row);
+      }
+    }
+    const bindings = $("shortcut-bindings");
+    if (!bindings.contains(document.activeElement)) {
+      bindings.textContent = "";
+      for (const [action, binding] of Object.entries(s.prefs.shortcuts || {})) {
+        const row = document.createElement("div");
+        row.className = "row";
+        const label = document.createElement("div");
+        label.className = "label";
+        label.textContent = action.replaceAll("_", " ");
+        const input = document.createElement("input");
+        input.value = binding;
+        input.style.cssText = "width:150px;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px";
+        input.addEventListener("change", () => {
+          post({
+            cmd: "setpref",
+            key: "shortcuts",
+            value: { ...(s.prefs.shortcuts || {}), [action]: input.value },
+          });
+        });
+        row.append(label, input);
+        bindings.appendChild(row);
+      }
+    }
     $("us-dir").textContent = s.userscripts_dir;
     const usList = $("userscript-list");
     if (!usList.contains(document.activeElement)) {
@@ -1235,7 +1399,7 @@
     // webview, which sits directly below the chrome. Rust clamps to the client
     // height. See #15.
     let panelOpen = false;
-    for (const id of ["menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "panel-bookmarks", "panel-bookmark-context", "tabsearch"]) {
+    for (const id of ["menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "panel-bookmarks", "panel-bookmark-context", "panel-tab-context", "tabsearch"]) {
       const p = $(id);
       if (p && !p.classList.contains("hidden")) { panelOpen = true; break; }
     }
@@ -1247,7 +1411,7 @@
   window.addEventListener("resize", scheduleBookmarkLayout);
 
   function closePanels() {
-    for (const id of ["menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "panel-bookmarks", "panel-bookmark-context", "tabsearch"]) $(id).classList.add("hidden");
+    for (const id of ["menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "panel-bookmarks", "panel-bookmark-context", "panel-tab-context", "tabsearch"]) $(id).classList.add("hidden");
     $("scrim").classList.remove("show");
     menuOpen = false;
     reportHeight();
@@ -1356,6 +1520,27 @@
   }
 
   $("engine").addEventListener("change", (e) => post({ cmd: "setpref", key: "engine", value: e.target.value }));
+  $("newtab-layout").addEventListener("change", (event) =>
+    post({ cmd: "setpref", key: "new_tab_layout", value: event.target.value }));
+  $("newtab-background").addEventListener("change", (event) =>
+    post({ cmd: "setpref", key: "new_tab_background", value: event.target.value.trim() }));
+  $("shortcut-add").addEventListener("click", () => {
+    const title = $("shortcut-title").value.trim();
+    const url = $("shortcut-url").value.trim();
+    if (!title || !url) return;
+    post({
+      cmd: "setpref",
+      key: "new_tab_shortcuts",
+      value: [...(state?.prefs?.new_tab_shortcuts || []), { title, url }],
+    });
+    $("shortcut-title").value = "";
+    $("shortcut-url").value = "";
+  });
+  for (const button of document.querySelectorAll("[data-settings-section]")) {
+    button.addEventListener("click", () => {
+      $(button.dataset.settingsSection)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
   for (const toggle of document.querySelectorAll("[data-pref]")) {
     toggle.addEventListener("click", () => {
       const key = toggle.dataset.pref;
@@ -1459,7 +1644,7 @@
     const k = e.key.toLowerCase();
     if (e.key === "Escape" && [
       "menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed",
-      "panel-bookmarks", "panel-bookmark-context", "tabsearch",
+      "panel-bookmarks", "panel-bookmark-context", "panel-tab-context", "tabsearch",
     ].some((id) => !$(id).classList.contains("hidden"))) {
       closePanels();
       e.preventDefault();
@@ -1476,18 +1661,40 @@
       e.preventDefault();
       return;
     }
-    if (ctrl && k === "t" && !e.shiftKey) { post({ cmd: "newtab" }); e.preventDefault(); return; }
-    if (ctrl && k === "t" && e.shiftKey) { post({ cmd: "reopen" }); e.preventDefault(); return; }
-    if (ctrl && k === "a" && e.shiftKey) { openTabSearch(); e.preventDefault(); return; }
-    if (ctrl && k === "w") { const t = state && state.tabs.find(x => x.active); post({ cmd: "closetab", id: t && t.id }); e.preventDefault(); return; }
-    if (ctrl && k === "l") { box.focus(); box.select(); e.preventDefault(); return; }
-    if (ctrl && k === "r") { post({ cmd: "reload" }); e.preventDefault(); return; }
-    if (ctrl && k === "f") { openFind(); e.preventDefault(); return; }
-    if (ctrl && k === "d") { post({ cmd: "bookmark" }); e.preventDefault(); return; }
-    if (ctrl && k === "q") { post({ cmd: "quit" }); e.preventDefault(); return; }
-    if (ctrl && (e.key === "+" || e.key === "=")) { post({ cmd: "zoom", value: 0.1 }); e.preventDefault(); return; }
-    if (ctrl && e.key === "-") { post({ cmd: "zoom", value: -0.1 }); e.preventDefault(); return; }
-    if (ctrl && e.key === "0") { post({ cmd: "zoomreset" }); e.preventDefault(); return; }
+    if (e.key === "a" && ctrl && e.shiftKey) { openTabSearch(); e.preventDefault(); return; }
+    const keyText = e.key === " " ? "space" : e.key === "=" ? "+" : e.key.toLowerCase();
+    const action = Object.entries(state?.prefs?.shortcuts || {}).find(([, binding]) => {
+      const parts = binding.split("+").map((part) => part.trim().toLowerCase()).filter(Boolean);
+      const hasCtrl = parts.includes("ctrl");
+      const hasShift = parts.includes("shift");
+      const hasAlt = parts.includes("alt");
+      let bindingKey = parts[parts.length - 1];
+      if (binding.endsWith("++")) bindingKey = "+";
+      return hasCtrl === ctrl && hasShift === e.shiftKey && hasAlt === e.altKey &&
+        bindingKey === keyText;
+    })?.[0];
+    if (action) {
+      const active = state && state.tabs.find((tab) => tab.active);
+      const commands = {
+        new_tab: () => post({ cmd: "newtab" }),
+        reopen: () => post({ cmd: "reopen" }),
+        close_tab: () => post({ cmd: "closetab", id: active?.id }),
+        focus_url: () => { box.focus(); box.select(); },
+        reload: () => post({ cmd: "reload" }),
+        find: openFind,
+        bookmark: () => post({ cmd: "bookmark" }),
+        next_tab: () => post({ cmd: "nexttab" }),
+        previous_tab: () => post({ cmd: "previoustab" }),
+        zoom_in: () => post({ cmd: "zoom", value: 0.1 }),
+        zoom_out: () => post({ cmd: "zoom", value: -0.1 }),
+        zoom_reset: () => post({ cmd: "zoomreset" }),
+        quit: () => post({ cmd: "quit" }),
+      };
+      commands[action]?.();
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "F5") { post({ cmd: "reload" }); e.preventDefault(); return; }
   });
 
   if (bridge) {
