@@ -11,6 +11,7 @@ mod app;
 mod chrome;
 mod diagnostics;
 mod downloads;
+mod extensions;
 mod pages;
 mod permissions;
 mod privacy;

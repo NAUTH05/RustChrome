@@ -34,7 +34,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::{chrome, diagnostics, downloads, pages, permissions, privacy, webview, window};
+use crate::{
+    chrome, diagnostics, downloads, extensions, pages, permissions, privacy, webview, window,
+};
 
 /// Process start, for the startup measurement.
 pub static STARTUP: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -224,6 +226,8 @@ pub struct App {
     pub notice: Option<String>,
     pub bookmarks: BookmarkStore,
     pub downloads: Vec<downloads::Item>,
+    pub extensions: Vec<extensions::ExtensionRecord>,
+    extensions_synced: bool,
     pub next_dl: u64,
     pub find_open: bool,
     pub find_count: i32,
@@ -287,6 +291,8 @@ impl App {
             notice: None,
             bookmarks: store::load_bookmark_store(),
             downloads: Vec::new(),
+            extensions: extensions::load_catalog(),
+            extensions_synced: false,
             next_dl: 1,
             find_open: false,
             find_count: 0,
@@ -354,14 +360,10 @@ impl App {
         // The UI webview always uses the persistent profile: it outlives every
         // tab, so shutdown and New identity can reach the stored data through
         // it even in a Private Session.
-        let r = webview::create_controller(
-            &env,
-            hwnd,
-            webview::ControllerProfile::from_mode(false),
-            move |res| {
+        let r =
+            webview::create_controller(&env, hwnd, webview::ControllerProfile::ui(), move |res| {
                 with_app(|a| a.on_chrome_ready(res));
-            },
-        );
+            });
         if let Err(e) = r {
             self.fatal(&e);
             return;
@@ -655,6 +657,9 @@ impl App {
                 self.wire_events(&created.webview, &created.controller, id);
                 self.tabs[idx].controller = Some(created.controller);
                 self.tabs[idx].webview = Some(created.webview);
+                if self.prefs.keep_session && !self.extensions_synced {
+                    self.refresh_extensions(id);
+                }
                 self.sync_permission_profile(id);
                 self.reinstall_scripts(idx);
 
@@ -687,7 +692,7 @@ impl App {
         name: String,
         request: PopupRequest,
     ) {
-        if !rc_core::is_allowed_navigation(&uri) {
+        if !self.allows_tab_navigation(&uri) {
             diagnostics::event("popup_blocked", Some(opener_id), None, None);
             request.complete();
             return;
@@ -872,7 +877,8 @@ impl App {
                     } else {
                         String::new()
                     };
-                    let allowed = rc_core::is_allowed_navigation(&uri);
+                    let allowed =
+                        with_app_value(|app| app.allows_tab_navigation(&uri)).unwrap_or(false);
                     if !allowed {
                         let _ = args.SetCancel(true);
                     }
@@ -1704,6 +1710,7 @@ impl App {
             "extensions" => pages::extensions_html(
                 &store::userscript_files(),
                 &store::userscript_dir().to_string_lossy(),
+                &self.extensions,
             ),
             "privacy" => rc_core::dashboard::dashboard_html(&self.build_dashboard()),
             "setup" => rc_core::setup::setup_html(&self.prefs),
@@ -2594,6 +2601,261 @@ impl App {
         self.bookmarks.move_node(target, parent, position)
     }
 
+    fn standard_content_profile(&self) -> Result<ICoreWebView2Profile, String> {
+        if !self.prefs.keep_session {
+            return Err("Switch to Standard Session to manage extensions".into());
+        }
+        let webview = self
+            .tabs
+            .iter()
+            .find_map(|tab| tab.webview.clone())
+            .ok_or_else(|| "Standard content profile is not ready".to_string())?;
+        extensions::profile_for_webview(&webview)
+    }
+
+    fn refresh_extensions(&mut self, tab_id: u64) {
+        if self.extensions_synced || !self.prefs.keep_session {
+            return;
+        }
+        let Some(webview) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| tab.webview.clone())
+        else {
+            return;
+        };
+        let Ok(profile) = extensions::profile_for_webview(&webview) else {
+            return;
+        };
+        self.extensions_synced = true;
+        if let Err(error) = extensions::list(&profile, move |result| {
+            with_app(move |app| app.on_native_extensions(result));
+        }) {
+            self.extensions_synced = false;
+            self.notice = Some(error);
+        }
+    }
+
+    fn on_native_extensions(&mut self, result: Result<Vec<extensions::NativeExtension>, String>) {
+        let native = match result {
+            Ok(native) => native,
+            Err(error) => {
+                self.extensions_synced = false;
+                self.notice = Some(error);
+                self.push_state();
+                return;
+            }
+        };
+        let mut reconciled = Vec::new();
+        for installed in native {
+            let mut record = self
+                .extensions
+                .iter()
+                .find(|record| record.id == installed.id)
+                .cloned()
+                .unwrap_or_else(|| extensions::ExtensionRecord {
+                    id: installed.id.clone(),
+                    name: installed.name.clone(),
+                    manifest_version: 3,
+                    ..Default::default()
+                });
+            record.id = installed.id;
+            record.name = installed.name;
+            record.enabled = installed.enabled;
+            reconciled.push(record);
+        }
+        self.extensions = reconciled;
+        if let Err(error) = extensions::save_catalog(&self.extensions) {
+            self.notice = Some(error);
+        }
+        self.push_state();
+    }
+
+    fn install_extension(&mut self, source: &str) {
+        let profile = match self.standard_content_profile() {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.notice = Some(error);
+                self.push_state();
+                return;
+            }
+        };
+        if !extensions::profile_supports_extensions(&profile) {
+            self.notice =
+                Some("The installed WebView2 Runtime does not support native extensions".into());
+            self.push_state();
+            return;
+        }
+        let source = PathBuf::from(source.trim().trim_matches('"'));
+        let prepared = match extensions::prepare_install(&source) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.notice = Some(error);
+                self.push_state();
+                return;
+            }
+        };
+        let prepared_result = prepared.clone();
+        if let Err(error) = extensions::add(&profile, &prepared, move |result| {
+            let prepared_result = prepared_result.clone();
+            with_app(move |app| match result {
+                Ok(native) => {
+                    let record = extensions::ExtensionRecord {
+                        id: native.id,
+                        name: if prepared_result.name.is_empty() {
+                            native.name
+                        } else {
+                            prepared_result.name.clone()
+                        },
+                        version: prepared_result.version.clone(),
+                        manifest_version: prepared_result.manifest_version,
+                        path: prepared_result.path.to_string_lossy().to_string(),
+                        enabled: native.enabled,
+                        pinned: false,
+                        options_page: prepared_result.options_page.clone(),
+                        action_page: prepared_result.action_page.clone(),
+                    };
+                    app.extensions.retain(|existing| existing.id != record.id);
+                    app.extensions.push(record);
+                    if let Err(error) = extensions::save_catalog(&app.extensions) {
+                        app.notice = Some(error);
+                    } else {
+                        app.notice = Some("Manifest V3 extension installed".into());
+                    }
+                    app.push_state();
+                }
+                Err(error) => {
+                    app.notice = Some(error);
+                    app.push_state();
+                }
+            });
+        }) {
+            self.notice = Some(error);
+            self.push_state();
+        }
+    }
+
+    fn set_extension_enabled(&mut self, id: &str, enabled: bool) {
+        let profile = match self.standard_content_profile() {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.notice = Some(error);
+                self.push_state();
+                return;
+            }
+        };
+        let id = id.to_string();
+        let callback_id = id.clone();
+        if let Err(error) = extensions::set_enabled(&profile, &id, enabled, move |result| {
+            let result_id = callback_id.clone();
+            with_app(move |app| {
+                match result {
+                    Ok(()) => {
+                        if let Some(record) = app
+                            .extensions
+                            .iter_mut()
+                            .find(|record| record.id == result_id)
+                        {
+                            record.enabled = enabled;
+                        }
+                        let _ = extensions::save_catalog(&app.extensions);
+                    }
+                    Err(error) => app.notice = Some(error),
+                }
+                app.push_state();
+            });
+        }) {
+            self.notice = Some(error);
+            self.push_state();
+        }
+    }
+
+    fn remove_extension(&mut self, id: &str) {
+        let profile = match self.standard_content_profile() {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.notice = Some(error);
+                self.push_state();
+                return;
+            }
+        };
+        let id = id.to_string();
+        let callback_id = id.clone();
+        if let Err(error) = extensions::remove(&profile, &id, move |result| {
+            let result_id = callback_id.clone();
+            with_app(move |app| {
+                match result {
+                    Ok(()) => {
+                        if let Some(index) = app
+                            .extensions
+                            .iter()
+                            .position(|record| record.id == result_id)
+                        {
+                            let removed = app.extensions.remove(index);
+                            let managed = PathBuf::from(removed.path);
+                            let install_root =
+                                rc_core::data_dir().join("extensions").join("installed");
+                            if managed.parent() == Some(install_root.as_path()) {
+                                let _ = std::fs::remove_dir_all(managed);
+                            }
+                        }
+                        let _ = extensions::save_catalog(&app.extensions);
+                    }
+                    Err(error) => app.notice = Some(error),
+                }
+                app.push_state();
+            });
+        }) {
+            self.notice = Some(error);
+            self.push_state();
+        }
+    }
+
+    fn pin_extension(&mut self, id: &str, pinned: bool) {
+        if let Some(record) = self.extensions.iter_mut().find(|record| record.id == id) {
+            record.pinned = pinned;
+            if let Err(error) = extensions::save_catalog(&self.extensions) {
+                self.notice = Some(error);
+            }
+        }
+        self.push_state();
+    }
+
+    fn open_extension_page(&mut self, id: &str, options: bool) {
+        if !self.prefs.keep_session {
+            self.notice = Some("Extension pages are available only in Standard Session".into());
+            self.push_state();
+            return;
+        }
+        let url = self
+            .extensions
+            .iter()
+            .find(|record| record.id == id && record.enabled)
+            .and_then(|record| {
+                if options {
+                    record.options_url()
+                } else {
+                    record.action_url().or_else(|| record.options_url())
+                }
+            });
+        if let Some(url) = url {
+            self.new_tab(Some(url), true);
+        } else {
+            self.notice = Some("This extension has no safe options/action page".into());
+            self.push_state();
+        }
+    }
+
+    fn allows_tab_navigation(&self, uri: &str) -> bool {
+        rc_core::is_allowed_navigation(uri)
+            || (self.prefs.keep_session
+                && self
+                    .extensions
+                    .iter()
+                    .any(|record| record.enabled && record.allows_url(uri)))
+    }
+
     // -------------------------------------------------------------- downloads
 
     fn on_download(&mut self, args: ICoreWebView2DownloadStartingEventArgs) {
@@ -3225,6 +3487,25 @@ impl App {
                 }))
                 .collect::<Vec<_>>(),
             "custom_engines": custom,
+            "extensions": self.extensions
+                .iter()
+                .map(|extension| json!({
+                    "id": extension.id,
+                    "name": extension.name,
+                    "version": extension.version,
+                    "manifest_version": extension.manifest_version,
+                    "enabled": extension.enabled,
+                    "pinned": extension.pinned,
+                    "has_page": extension.launch_url().is_some(),
+                }))
+                .collect::<Vec<_>>(),
+            "extensions_supported": self
+                .tabs
+                .iter()
+                .find_map(|tab| tab.webview.as_ref())
+                .and_then(|webview| extensions::profile_for_webview(webview).ok())
+                .is_some_and(|profile| extensions::profile_supports_extensions(&profile)),
+            "extensions_standard_only": !self.prefs.keep_session,
             "notice": self.notice,
             "downloads_dir": downloads::downloads_dir().to_string_lossy(),
             "userscripts_dir": store::userscript_dir().to_string_lossy(),
@@ -3656,6 +3937,28 @@ impl App {
                 }
                 self.push_state();
             }
+            "extensioninstall" => {
+                let path = msg.text.unwrap_or_default();
+                self.install_extension(&path);
+            }
+            "extensiontoggle" => {
+                self.set_extension_enabled(
+                    &msg.target.unwrap_or_default(),
+                    msg.allow.unwrap_or(true),
+                );
+            }
+            "extensionremove" => {
+                self.remove_extension(&msg.target.unwrap_or_default());
+            }
+            "extensionpin" => {
+                self.pin_extension(&msg.target.unwrap_or_default(), msg.allow.unwrap_or(true));
+            }
+            "extensionopen" => {
+                self.open_extension_page(&msg.target.unwrap_or_default(), false);
+            }
+            "extensionoptions" => {
+                self.open_extension_page(&msg.target.unwrap_or_default(), true);
+            }
             // Deferred: clearing waits for completions, which WebView2 does
             // not deliver while one of its event handlers is still running.
             "newidentity" => unsafe {
@@ -3817,11 +4120,7 @@ impl App {
     /// included in Private cleanup.
     fn profiles(&self, in_private: bool) -> Vec<ICoreWebView2Profile> {
         let mut found: Vec<ICoreWebView2Profile> = Vec::new();
-        let webviews = self
-            .chrome
-            .iter()
-            .map(|c| &c.webview)
-            .chain(self.tabs.iter().filter_map(|t| t.webview.as_ref()));
+        let webviews = self.tabs.iter().filter_map(|t| t.webview.as_ref());
         for wv in webviews {
             let Ok(profile) = wv
                 .cast::<ICoreWebView2_13>()

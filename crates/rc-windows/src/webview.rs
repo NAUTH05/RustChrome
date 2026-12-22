@@ -41,6 +41,13 @@ impl ControllerProfile {
         }
     }
 
+    pub fn ui() -> Self {
+        Self {
+            in_private: false,
+            name: Some("RustChromeUI".into()),
+        }
+    }
+
     pub fn from_webview(webview: &ICoreWebView2) -> Option<Self> {
         unsafe {
             let profile = webview.cast::<ICoreWebView2_13>().ok()?.Profile().ok()?;
@@ -98,6 +105,7 @@ pub fn create_environment() -> Result<ICoreWebView2Environment, String> {
     unsafe {
         let folder = HSTRING::from(user_data_dir().to_string_lossy().to_string());
         let options = CoreWebView2EnvironmentOptions::default();
+        options.set_are_browser_extensions_enabled(true);
         // Strip Edge-only chrome we do not implement and never show.
         options.set_additional_browser_arguments(String::from(
             "--disable-features=msEdgeSidebarV2,msEdgeShoppingAssistant,msFeedback,msEdgeCollections,UserAgentClientHint --accept-lang=en-US,en --dns-prefetch-disable --no-pings",

@@ -126,6 +126,12 @@
   }
   #avatar:hover { box-shadow: 0 0 0 2px rgba(26,115,232,.35); }
   #star.on { color: #f9ab00; }
+  #extension-toolbar { display: flex; align-items: center; gap: 2px; }
+  .extension-button {
+    width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center;
+    background: var(--url-bg); color: var(--btn-fg); font-weight: 700;
+  }
+  .extension-button:hover { color: var(--text); outline: 1px solid var(--sep); }
 
   /* the 2px progress line the GTK build draws above the page */
   #progress { height: 2px; background: transparent; overflow: hidden; }
@@ -271,6 +277,7 @@
     <button class="tb" id="star" title="Bookmark this tab (Ctrl+D)" aria-label="Bookmark">
       <svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 2.6l1.7 3.4 3.8.6-2.7 2.7.6 3.7L8 11.3l-3.4 1.7.6-3.7L2.5 6.6l3.8-.6z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
     </button>
+    <div id="extension-toolbar" aria-label="Pinned extensions"></div>
     <button id="avatar" title="RustChrome" aria-label="Profile">T</button>
     <button class="tb" id="menu-btn" title="Customise and control RustChrome" aria-label="Menu">
       <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="3" r="1.35" fill="currentColor"/><circle cx="8" cy="8" r="1.35" fill="currentColor"/><circle cx="8" cy="13" r="1.35" fill="currentColor"/></svg>
@@ -394,6 +401,16 @@
   </div>
 
   <h2 class="settings-section" id="settings-extensions">Extensions</h2>
+  <div class="row">
+    <div><div class="label">Chromium extensions</div><div class="hint" id="extension-support">Unpacked Manifest V3 directories in Standard Session</div></div>
+  </div>
+  <div class="row">
+    <input id="extension-path" placeholder="Path to unpacked Manifest V3 extension"
+           style="flex:1;min-width:0;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+    <button class="link" id="extension-install">Install</button>
+  </div>
+  <div id="extension-list"></div>
+  <div class="row"><div class="hint">Extensions are third-party code. Review manifest permissions and source. Browser action popups are exposed as separate extension pages only; WebView2 does not provide a native host action-popup event.</div></div>
   <div class="row">
     <div><div class="label">Userscripts</div><div class="hint" id="us-dir">—</div></div>
     <div style="display:flex;gap:10px">
@@ -1049,6 +1066,78 @@
       }
     }
     $("us-dir").textContent = s.userscripts_dir;
+    const toolbar = $("extension-toolbar");
+    toolbar.textContent = "";
+    for (const extension of (s.extensions || []).filter((item) => item.enabled && item.pinned)) {
+      const button = document.createElement("button");
+      button.className = "extension-button";
+      button.textContent = (extension.name || "?").slice(0, 1).toUpperCase();
+      button.title = extension.name + (extension.has_page ? "" : " (no options/action page)");
+      button.disabled = !extension.has_page;
+      button.addEventListener("click", () => post({ cmd: "extensionopen", target: extension.id }));
+      toolbar.appendChild(button);
+    }
+    $("extension-support").textContent = s.extensions_standard_only
+      ? "Switch to Standard Session to manage persistent extensions"
+      : s.extensions_supported
+        ? "WebView2 Manifest V3 extension support is available"
+        : "Installed WebView2 Runtime does not expose extension APIs";
+    const extensionList = $("extension-list");
+    extensionList.textContent = "";
+    if (!(s.extensions || []).length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = s.extensions_standard_only
+        ? "Extension management is Standard Session only."
+        : "No Chromium extensions installed.";
+      extensionList.appendChild(empty);
+    } else {
+      for (const extension of s.extensions) {
+        const row = document.createElement("div");
+        row.className = "row";
+        const description = document.createElement("div");
+        const title = document.createElement("div");
+        title.className = "label";
+        title.textContent = extension.name;
+        const hint = document.createElement("div");
+        hint.className = "hint";
+        hint.textContent = `MV${extension.manifest_version || 3} · v${extension.version || "?"} · ${extension.enabled ? "Enabled" : "Disabled"}`;
+        description.append(title, hint);
+        row.appendChild(description);
+        const controls = document.createElement("div");
+        controls.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end";
+        const action = (label, command, allow) => {
+          const button = document.createElement("button");
+          button.className = "link";
+          button.textContent = label;
+          button.disabled = s.extensions_standard_only;
+          button.addEventListener("click", () => post({
+            cmd: command,
+            target: extension.id,
+            allow,
+          }));
+          controls.appendChild(button);
+        };
+        action(extension.enabled ? "Disable" : "Enable", "extensiontoggle", !extension.enabled);
+        action(extension.pinned ? "Unpin" : "Pin", "extensionpin", !extension.pinned);
+        const open = document.createElement("button");
+        open.className = "link";
+        open.textContent = "Options";
+        open.disabled = !extension.has_page || s.extensions_standard_only;
+        open.addEventListener("click", () => post({ cmd: "extensionoptions", target: extension.id }));
+        controls.appendChild(open);
+        const remove = document.createElement("button");
+        remove.className = "link";
+        remove.textContent = "Remove";
+        remove.disabled = s.extensions_standard_only;
+        remove.addEventListener("click", () => {
+          if (confirm(`Remove ${extension.name}?`)) post({ cmd: "extensionremove", target: extension.id });
+        });
+        controls.appendChild(remove);
+        row.appendChild(controls);
+        extensionList.appendChild(row);
+      }
+    }
     const usList = $("userscript-list");
     if (!usList.contains(document.activeElement)) {
       usList.textContent = "";
@@ -1535,6 +1624,10 @@
     });
     $("shortcut-title").value = "";
     $("shortcut-url").value = "";
+  });
+  $("extension-install").addEventListener("click", () => {
+    const path = $("extension-path").value.trim();
+    if (path) post({ cmd: "extensioninstall", text: path });
   });
   for (const button of document.querySelectorAll("[data-settings-section]")) {
     button.addEventListener("click", () => {

@@ -280,7 +280,11 @@ fn append_bookmark_rows(output: &mut String, nodes: &[BookmarkNode], depth: usiz
 }
 
 /// Mirrors the GTK shell's `extensions_html` page.
-pub fn extensions_html(files: &[PathBuf], dir: &str) -> String {
+pub fn extensions_html(
+    files: &[PathBuf],
+    dir: &str,
+    extensions: &[crate::extensions::ExtensionRecord],
+) -> String {
     let mut rows = String::new();
     for f in files {
         rows.push_str(&format!(
@@ -295,6 +299,25 @@ pub fn extensions_html(files: &[PathBuf], dir: &str) -> String {
     if files.is_empty() {
         rows.push_str("<tr><td colspan=2 class=empty>No userscripts installed yet.</td></tr>");
     }
+    let mut extension_rows = String::new();
+    for extension in extensions {
+        extension_rows.push_str(&format!(
+            "<tr><td>{}</td><td>v{}</td><td>MV{}</td><td>{}</td></tr>",
+            esc(&extension.name),
+            esc(&extension.version),
+            extension.manifest_version,
+            if extension.enabled {
+                "Enabled"
+            } else {
+                "Disabled"
+            }
+        ));
+    }
+    if extensions.is_empty() {
+        extension_rows.push_str(
+            "<tr><td colspan=4 class=empty>No native Chromium extensions installed.</td></tr>",
+        );
+    }
     format!(
         r#"<!doctype html><html><head><meta charset='utf-8'><title>Extensions</title><style>
 body{{font-family:system-ui,sans-serif;margin:40px;max-width:820px;background:#fff;color:#202124}}
@@ -305,7 +328,10 @@ td,th{{text-align:left;padding:10px 8px;border-bottom:1px solid #e8eaed}}
 .empty{{color:#80868b}}code{{background:#f1f3f4;padding:2px 5px;border-radius:4px}}
 .box{{border:1px solid #e8eaed;border-radius:10px;padding:16px 18px;margin-top:26px;font-size:14px;color:#3c4043}}
 </style></head><body><h1>Extensions</h1>
-<p class=sub>RustChrome runs userscripts, not Chrome Web Store packages &mdash; WebView2 has no Chrome extension API.</p>
+<p class=sub>Native Manifest V3 extensions run in WebView2's Standard content profile. Userscripts remain separately consented and domain-scoped.</p>
+<h2>Chromium extensions</h2>
+<table><tr><th>Extension</th><th>Version</th><th>Manifest</th><th>Status</th></tr>{extension_rows}</table>
+<h2>Userscripts</h2>
 <table><tr><th>Script</th><th>Path</th></tr>{rows}</table>
 <div class=box><b>Add one:</b> drop a <code>.js</code> file into<br><code>{dir}</code>, then use Settings &rarr; Userscripts &rarr; Reload.</div></body></html>"#,
         dir = esc(dir),

@@ -156,6 +156,9 @@ jobs:
       - name: Bookmark overflow, migration and management regression test
         run: node scripts/windows_bookmarks_e2e.mjs target\release\rustchrome.exe
 
+      - name: Native MV3 extension and isolation regression test
+        run: node scripts/windows_extension_e2e.mjs target\release\rustchrome.exe
+
       - name: Popup, permission, media and WebRTC compatibility regression test
         run: node scripts/windows_call_e2e.mjs target\release\rustchrome.exe
 
