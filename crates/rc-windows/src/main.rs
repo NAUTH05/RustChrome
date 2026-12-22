@@ -8,6 +8,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod blocker;
 mod chrome;
 mod diagnostics;
 mod downloads;
@@ -77,8 +78,16 @@ fn run(smoke: bool, probe: Option<String>) -> Result<(), String> {
     let hwnd = window::create(hinst, "RustChrome", 1280, 800)
         .map_err(|e| format!("could not create the window: {e}"))?;
 
-    let env = webview::create_environment()?;
-    let app = Rc::new(RefCell::new(app::App::new(hwnd, env, smoke, probe)));
+    let prefs = rc_core::store::Prefs::load();
+    let env = webview::create_environment(prefs.extensions_enabled)?;
+    let app = Rc::new(RefCell::new(app::App::new(
+        hwnd,
+        env,
+        smoke,
+        probe,
+        prefs,
+        runtime.clone(),
+    )));
     app::install(app.clone());
     app::with_app(|a| a.boot());
 

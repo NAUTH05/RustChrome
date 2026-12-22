@@ -85,6 +85,7 @@ struct Tab {
     title: String,
     url: String,
     zoom: f64,
+    tab_zoom: f64,
     scripts: Vec<String>,
     script_generation: u64,
     recovery_attempted: bool,
@@ -236,7 +237,14 @@ pub struct App {
     pub bookmarks: BookmarkStore,
     pub downloads: Vec<downloads::Item>,
     pub extensions: Vec<extensions::ExtensionRecord>,
+    blocking: crate::blocker::Blocker,
+    filter_job: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     extensions_synced: bool,
+    extensions_runtime: bool,
+    extensions_ready: bool,
+    install_busy: bool,
+    install_job: Option<std::sync::mpsc::Receiver<Result<extensions::PreparedExtension, String>>>,
+    review: Option<extensions::PreparedExtension>,
     pub next_dl: u64,
     pub find_open: bool,
     pub find_count: i32,
@@ -258,6 +266,9 @@ pub struct App {
     pub compat: Option<String>,
     pub compat_queue: Vec<String>,
     pub compat_results: Vec<Value>,
+    settings_userscripts: Vec<store::UserscriptPolicy>,
+    chrome_ready: bool,
+    media_timer: Cell<bool>,
     state_flush_pending: Cell<bool>,
     session_flush_pending: Cell<bool>,
     pending_permissions: Vec<PermissionRequest>,
@@ -274,10 +285,11 @@ impl App {
         env: ICoreWebView2Environment,
         smoke: bool,
         probe: Option<String>,
+        prefs: Prefs,
+        runtime: String,
     ) -> Self {
-        let runtime = webview::runtime_version().unwrap_or_else(|| "unknown".into());
         let ua = privacy::user_agent(&runtime);
-        let prefs = Prefs::load();
+        let extensions_runtime = prefs.extensions_enabled;
         let session = if prefs.keep_session {
             SessionState::load()
         } else {
@@ -302,7 +314,18 @@ impl App {
             notice: None,
             bookmarks: store::load_bookmark_store(),
             downloads,
-            extensions: extensions::load_catalog(),
+            extensions: if extensions_runtime {
+                extensions::load_catalog()
+            } else {
+                Vec::new()
+            },
+            extensions_runtime,
+            extensions_ready: false,
+            install_busy: false,
+            install_job: None,
+            review: None,
+            blocking: crate::blocker::Blocker::load(),
+            filter_job: None,
             extensions_synced: false,
             next_dl,
             find_open: false,
@@ -328,6 +351,9 @@ impl App {
                 Vec::new()
             },
             compat_results: Vec::new(),
+            settings_userscripts: Vec::new(),
+            chrome_ready: false,
+            media_timer: Cell::new(false),
             state_flush_pending: Cell::new(false),
             session_flush_pending: Cell::new(false),
             pending_permissions: Vec::new(),
@@ -386,12 +412,10 @@ impl App {
         if self.tabs.is_empty() {
             self.new_tab(None, true);
         }
-        unsafe {
-            let _ = SetTimer(Some(self.hwnd), MEDIA_TIMER_ID, 2000, None);
-        }
-        if store::Prefs::first_run() {
+        if !self.prefs.setup_seen {
             self.open_internal_page("setup");
-            store::Prefs::mark_setup_seen();
+            self.prefs.setup_seen = true;
+            let _ = self.prefs.save();
         }
     }
 
@@ -558,6 +582,7 @@ impl App {
             controller_requested: false,
             title: record.title,
             url: url.clone(),
+            tab_zoom: self.prefs.zoom,
             zoom: self.prefs.zoom,
             scripts: Vec::new(),
             script_generation: 0,
@@ -676,7 +701,7 @@ impl App {
                 self.wire_events(&created.webview, &created.controller, id);
                 self.tabs[idx].controller = Some(created.controller);
                 self.tabs[idx].webview = Some(created.webview);
-                if self.prefs.keep_session && !self.extensions_synced {
+                if self.extensions_runtime && self.prefs.keep_session && !self.extensions_synced {
                     self.refresh_extensions(id);
                 }
                 self.sync_permission_profile(id);
@@ -753,6 +778,7 @@ impl App {
             controller_requested: false,
             title: "Call window".to_string(),
             url: uri,
+            tab_zoom: self.prefs.zoom,
             zoom: self.prefs.zoom,
             scripts: Vec::new(),
             script_generation: 0,
@@ -840,8 +866,71 @@ impl App {
         self.sync_controller_visibility();
     }
 
+    pub(crate) fn filter_request(
+        &mut self,
+        id: u64,
+        url: &str,
+        context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT,
+        args: &ICoreWebView2WebResourceRequestedEventArgs,
+    ) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return;
+        };
+        if self
+            .blocking
+            .blocks(&tab.url, !self.prefs.keep_session, url, context)
+        {
+            unsafe {
+                if let Ok(response) = self.env.CreateWebResourceResponse(
+                    None,
+                    403,
+                    windows::core::w!("Blocked"),
+                    windows::core::w!("Cache-Control: no-store"),
+                ) {
+                    if args.SetResponse(&response).is_ok() {
+                        self.blocking.count += 1;
+                    }
+                }
+            }
+        }
+    }
+    fn update_filters(&mut self) {
+        if self.filter_job.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.filter_job = Some(rx);
+        let hwnd = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            if tx.send(crate::blocker::download()).is_ok() {
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd as _)),
+                        WM_FILTERS_READY,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        });
+        self.push_state();
+    }
+    fn finish_filters(&mut self) {
+        let Some(result) = self.filter_job.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return;
+        };
+        self.filter_job = None;
+        self.notice = Some(match result.and_then(|text| self.blocking.update(text)) {
+            Ok(()) => format!("Updated {} domains", self.blocking.cached),
+            Err(e) => format!("Filter update failed. Previous rules retained. {e}"),
+        });
+        self.push_state();
+    }
     fn wire_events(&self, wv: &ICoreWebView2, ctrl: &ICoreWebView2Controller, id: u64) {
         unsafe {
+            if crate::blocker::wire(wv, id, self.blocking.prefs.enabled).is_err() {
+                diagnostics::event("filter_unavailable", Some(id), None, None);
+            }
             // -- title
             let h = DocumentTitleChangedEventHandler::create(Box::new(move |sender, _a| {
                 if let Some(sv) = sender {
@@ -1610,6 +1699,9 @@ impl App {
         let key = privacy::media_observer_key(self.seed);
         let key_json = serde_json::to_string(&key).unwrap_or_else(|_| "\"\"".into());
         for tab in &mut self.tabs {
+            if tab.is_new_tab {
+                continue;
+            }
             let (Some(webview), false) = (tab.webview.clone(), tab.media_poll_pending) else {
                 continue;
             };
@@ -1626,7 +1718,9 @@ impl App {
                         });
                         Ok(())
                     }));
-                let _ = webview.ExecuteScript(&HSTRING::from(script), &h);
+                if webview.ExecuteScript(&HSTRING::from(script), &h).is_err() {
+                    tab.media_poll_pending = false;
+                }
             }
         }
     }
@@ -2041,6 +2135,20 @@ impl App {
         self.tabs[idx].navigation_id = None;
         self.tabs[idx].loading = false;
         if ok {
+            let z = features::origin_of(&self.tabs[idx].url)
+                .filter(|_| self.prefs.keep_session)
+                .and_then(|origin| self.prefs.site_zoom.get(&origin))
+                .copied()
+                .unwrap_or(self.tabs[idx].tab_zoom)
+                .clamp(0.25, 5.);
+            if self.tabs[idx].zoom != z {
+                self.tabs[idx].zoom = z;
+                if let Some(c) = &self.tabs[idx].controller {
+                    unsafe {
+                        let _ = c.SetZoomFactor(z);
+                    }
+                }
+            }
             self.tabs[idx].recovery_attempted = false;
         }
         diagnostics::event("navigation_completed", Some(id), Some(status), None);
@@ -2401,10 +2509,10 @@ impl App {
 
     fn set_zoom(&mut self, z: f64) {
         let z = z.clamp(0.25, 5.0);
-        self.prefs.zoom = z;
-        let _ = self.prefs.save();
+
         let active_index = self.active_index();
         if let Some(t) = self.tabs.get_mut(active_index) {
+            t.tab_zoom = z;
             t.zoom = z;
             if let Some(c) = &t.controller {
                 unsafe {
@@ -2625,8 +2733,8 @@ impl App {
     }
 
     fn standard_content_profile(&self) -> Result<ICoreWebView2Profile, String> {
-        if !self.prefs.keep_session {
-            return Err("Switch to Standard Session to manage extensions".into());
+        if !self.extensions_runtime || !self.prefs.extensions_enabled || !self.prefs.keep_session {
+            return Err("Enable extensions and restart in Standard Session".into());
         }
         let webview = self
             .tabs
@@ -2651,6 +2759,9 @@ impl App {
         let Ok(profile) = extensions::profile_for_webview(&webview) else {
             return;
         };
+        if !extensions::profile_supports_extensions(&profile) {
+            return;
+        }
         self.extensions_synced = true;
         if let Err(error) = extensions::list(&profile, move |result| {
             with_app(move |app| app.on_native_extensions(result));
@@ -2688,6 +2799,17 @@ impl App {
             record.enabled = installed.enabled;
             reconciled.push(record);
         }
+        reconciled.sort_by_key(|r| {
+            self.extensions
+                .iter()
+                .position(|entry| entry.id == r.id)
+                .unwrap_or(usize::MAX)
+        });
+        self.extensions_ready = true;
+        if self.extensions == reconciled {
+            self.push_state();
+            return;
+        }
         self.extensions = reconciled;
         if let Err(error) = extensions::save_catalog(&self.extensions) {
             self.notice = Some(error);
@@ -2695,81 +2817,167 @@ impl App {
         self.push_state();
     }
 
-    fn install_extension(&mut self, source: &str) {
-        let profile = match self.standard_content_profile() {
-            Ok(profile) => profile,
-            Err(error) => {
-                self.notice = Some(error);
-                self.push_state();
-                return;
-            }
-        };
-        if !extensions::profile_supports_extensions(&profile) {
-            self.notice =
-                Some("The installed WebView2 Runtime does not support native extensions".into());
+    fn install_extension(&mut self, source: &str, developer: bool) {
+        if !self.extensions_ready
+            || self.install_busy
+            || self.review.is_some()
+            || self.standard_content_profile().is_err()
+        {
+            self.notice = Some(
+                "Enable extensions, restart in Standard Session and finish any pending review."
+                    .into(),
+            );
             self.push_state();
             return;
         }
         let source = PathBuf::from(source.trim().trim_matches('"'));
-        let prepared = match extensions::prepare_install(&source) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                self.notice = Some(error);
-                self.push_state();
-                return;
-            }
-        };
-        let prepared_result = prepared.clone();
-        if let Err(error) = extensions::add(&profile, &prepared, move |result| {
-            let prepared_result = prepared_result.clone();
-            with_app(move |app| match result {
-                Ok(native) => {
-                    let record = extensions::ExtensionRecord {
-                        id: native.id,
-                        name: if prepared_result.name.is_empty() {
-                            native.name
-                        } else {
-                            prepared_result.name.clone()
-                        },
-                        version: prepared_result.version.clone(),
-                        manifest_version: prepared_result.manifest_version,
-                        path: prepared_result.path.to_string_lossy().to_string(),
-                        enabled: native.enabled,
-                        pinned: false,
-                        options_page: prepared_result.options_page.clone(),
-                        action_page: prepared_result.action_page.clone(),
-                    };
-                    app.extensions.retain(|existing| existing.id != record.id);
-                    app.extensions.push(record);
-                    if let Err(error) = extensions::save_catalog(&app.extensions) {
-                        app.notice = Some(error);
-                    } else {
-                        app.notice = Some("Manifest V3 extension installed".into());
-                    }
-                    app.push_state();
+        let (tx, rx) = std::sync::mpsc::channel();
+        if !developer
+            && !source
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("crx"))
+        {
+            self.notice = Some("Enable developer mode for an unsigned local folder.".into());
+            self.push_state();
+            return;
+        }
+        self.install_job = Some(rx);
+        self.install_busy = true;
+        self.notice = Some("Validating extension files…".into());
+        self.push_state();
+        let hwnd = self.hwnd.0 as usize;
+        std::thread::spawn(move || {
+            let prepared = extensions::prepare_install(&source).and_then(|p| {
+                if !developer && !p.record.signed {
+                    Err("Unsigned folders require developer mode.".into())
+                } else {
+                    Ok(p)
                 }
-                Err(error) => {
-                    if prepared_result.created {
-                        let managed = prepared_result.path.clone();
-                        let install_root = rc_core::data_dir().join("extensions").join("installed");
-                        if managed.parent() == Some(install_root.as_path()) {
-                            let _ = std::fs::remove_dir_all(managed);
-                        }
+            });
+            if tx.send(prepared).is_ok() {
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd as _)),
+                        WM_EXTENSION_READY,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
+            }
+        });
+    }
+
+    fn review_extension(&mut self) {
+        let Some(result) = self.install_job.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return;
+        };
+        self.install_job = None;
+        self.install_busy = false;
+        match result {
+            Ok(prepared) if self.extensions.iter().any(|r| r.id == prepared.record.id) => {
+                self.notice =
+                    Some("Already installed. In-place package updates are unsupported.".into())
+            }
+            Ok(prepared) if self.prefs.keep_session => {
+                self.review = Some(prepared);
+                self.notice = Some("Review this extension in Settings before installing.".into());
+            }
+            Ok(_) => (),
+            Err(e) => self.notice = Some(e),
+        }
+        self.push_state();
+    }
+
+    fn approve_extension(&mut self, approve: bool) {
+        let Some(prepared) = self.review.take() else {
+            return;
+        };
+        self.push_state();
+        if !approve {
+            self.notice = Some("Installation cancelled".into());
+            return;
+        }
+        let Ok(profile) = self.standard_content_profile() else {
+            return;
+        };
+        let path = prepared.record.path.clone();
+        let prepared = RefCell::new(Some(prepared));
+        let rollback = profile.clone();
+        self.install_busy = true;
+        self.notice = Some("Installing reviewed extension…".into());
+        if let Err(e) = extensions::add(&profile, &path, move |result| {
+            let Some(prepared) = prepared.borrow_mut().take() else {
+                return;
+            };
+            with_app(|app| {
+                app.install_busy = false;
+                app.push_state();
+                let native = match result {
+                    Ok(value) => value,
+                    Err(e) => {
+                        app.notice = Some(e);
+                        return;
                     }
-                    app.notice = Some(error);
-                    app.push_state();
+                };
+                let mut record = prepared.record;
+                let failure = if record.signed && native.id != record.id {
+                    Some("Runtime returned an unexpected extension ID".to_string())
+                } else {
+                    record.id = native.id.clone();
+                    record.enabled = native.enabled;
+                    app.extensions.push(record);
+                    let err = extensions::save_catalog(&app.extensions).err();
+                    if err.is_some() {
+                        app.extensions.pop();
+                    }
+                    err
+                };
+                if let Some(failure) = failure {
+                    app.notice = Some(format!("Installation rolled back: {failure}"));
+                    if let Err(e) = extensions::remove(&rollback, &native.id, |result| {
+                        if let Err(e) = result {
+                            with_app(|app| {
+                                app.notice = Some(format!("Rollback failed: {e}"));
+                                app.push_state()
+                            })
+                        }
+                    }) {
+                        app.notice = Some(format!("Rollback failed: {e}"))
+                    }
+                } else {
+                    let _ = prepared.stage.keep();
+                    app.notice = Some("Manifest V3 extension installed".into());
                 }
             });
         }) {
-            if prepared.created {
-                let managed = prepared.path.clone();
-                let install_root = rc_core::data_dir().join("extensions").join("installed");
-                if managed.parent() == Some(install_root.as_path()) {
-                    let _ = std::fs::remove_dir_all(managed);
+            self.install_busy = false;
+            self.notice = Some(e);
+        }
+    }
+
+    fn reload_extension(&mut self, id: &str) {
+        if !self.extensions.iter().any(|r| r.id == id && r.enabled) {
+            return;
+        }
+        let Ok(profile) = self.standard_content_profile() else {
+            return;
+        };
+        let id = id.to_string();
+        if let Err(e) = extensions::set_enabled(&profile, &id.clone(), false, move |result| {
+            with_app(|app| {
+                if let Err(e) = result {
+                    app.notice = Some(e);
+                    app.push_state();
+                    return;
                 }
-            }
-            self.notice = Some(error);
-            self.push_state();
+                if let Some(r) = app.extensions.iter_mut().find(|r| r.id == id) {
+                    r.enabled = false;
+                    app.set_extension_enabled(&id, true);
+                }
+            })
+        }) {
+            self.notice = Some(e);
+            self.push_state()
         }
     }
 
@@ -2849,7 +3057,27 @@ impl App {
         }
     }
 
+    fn reorder_extension(&mut self, id: &str, right: bool) {
+        if self.standard_content_profile().is_err() {
+            return;
+        }
+        let Some(i) = self.extensions.iter().position(|r| r.id == id) else {
+            return;
+        };
+        let j = if right { i + 1 } else { i.saturating_sub(1) };
+        if j < self.extensions.len() {
+            self.extensions.swap(i, j);
+            if let Err(e) = extensions::save_catalog(&self.extensions) {
+                self.extensions.swap(i, j);
+                self.notice = Some(e)
+            }
+            self.push_state()
+        }
+    }
     fn pin_extension(&mut self, id: &str, pinned: bool) {
+        if self.standard_content_profile().is_err() {
+            return;
+        }
         if let Some(record) = self.extensions.iter_mut().find(|record| record.id == id) {
             record.pinned = pinned;
             if let Err(error) = extensions::save_catalog(&self.extensions) {
@@ -2860,7 +3088,7 @@ impl App {
     }
 
     fn open_extension_page(&mut self, id: &str, options: bool) {
-        if !self.prefs.keep_session {
+        if !self.extensions_ready || !self.prefs.keep_session {
             self.notice = Some("Extension pages are available only in Standard Session".into());
             self.push_state();
             return;
@@ -2886,7 +3114,8 @@ impl App {
 
     fn allows_tab_navigation(&self, uri: &str) -> bool {
         rc_core::is_allowed_navigation(uri)
-            || (self.prefs.keep_session
+            || (self.extensions_ready
+                && self.prefs.keep_session
                 && self
                     .extensions
                     .iter()
@@ -3073,10 +3302,8 @@ impl App {
 
     fn apply_pref_side_effects(&mut self, key: &str) {
         match key {
-            "theme" | "force_dark" | "antifp" | "strict" => {
-                if key == "theme" {
-                    window::apply_frame_theme(self.hwnd, self.prefs.is_dark());
-                }
+            "theme" => window::apply_frame_theme(self.hwnd, self.prefs.is_dark()),
+            "force_dark" | "antifp" | "strict" => {
                 for idx in 0..self.tabs.len() {
                     if key == "antifp" {
                         let ua = if self.prefs.antifp {
@@ -3395,7 +3622,7 @@ impl App {
     }
 
     pub fn push_state(&self) {
-        if self.chrome.is_none() || self.state_flush_pending.replace(true) {
+        if !self.chrome_ready || self.chrome.is_none() || self.state_flush_pending.replace(true) {
             return;
         }
         unsafe {
@@ -3408,6 +3635,22 @@ impl App {
         let Some(ch) = &self.chrome else {
             return;
         };
+        // Internal pages have no media. Avoid waking the UI thread on a blank window.
+        let poll = self
+            .tabs
+            .iter()
+            .any(|t| !t.is_new_tab && t.controller.is_some());
+        if self.media_timer.get() != poll {
+            unsafe {
+                if poll {
+                    self.media_timer
+                        .set(SetTimer(Some(self.hwnd), MEDIA_TIMER_ID, 2000, None) != 0);
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), MEDIA_TIMER_ID);
+                    self.media_timer.set(false);
+                }
+            }
+        }
         let json = self.snapshot().to_string();
         chrome::post(&ch.webview, &json);
     }
@@ -3515,8 +3758,7 @@ impl App {
             .rev()
             .map(|u| json!({ "url": u }))
             .collect();
-        let hits: Vec<Value> = self
-            .tab_search_hits()
+        let hits: Vec<Value> = if self.tab_search_open { self.tab_search_hits() } else {Vec::new()}
             .iter()
             .enumerate()
             .filter_map(|(i, id)| {
@@ -3615,13 +3857,16 @@ impl App {
                 "extensions_enabled": self.prefs.extensions_enabled,
                 "show_bookmarks": self.prefs.show_bookmarks,
                 "engine": self.prefs.engine,
-                "zoom": self.prefs.zoom,
+                "zoom": active.map_or(self.prefs.zoom,|t|t.zoom),
+                "vertical_tabs":self.prefs.vertical_tabs,"follow_system":self.prefs.follow_system,
             },
+            "controllers":self.tabs.iter().filter(|tab|tab.controller.is_some()).count(),
             "version": env!("CARGO_PKG_VERSION"),
             "runtime": self.runtime,
             "closed": closed,
             "tabsearch": { "open": self.tab_search_open, "query": self.tab_search_query, "hits": hits },
             "site_rules": site_rules,
+            "blocking": {"enabled":self.blocking.prefs.enabled,"custom":self.blocking.prefs.custom,"blocked":self.blocking.count,"cached":self.blocking.cached,"updating":self.filter_job.is_some(),"excepted":self.blocking.excepted(&url,!self.prefs.keep_session)},
             "site": site,
             "pending_permissions": pending_permissions,
             "permission_settings": self.permission_settings
@@ -3633,8 +3878,10 @@ impl App {
                 }))
                 .collect::<Vec<_>>(),
             "custom_engines": custom,
+            "install_busy":self.install_busy,
+            "extension_review":self.review.as_ref().map(|p|json!({"name":p.record.name,"version":p.record.version,"signed":p.record.signed,"id":p.record.id,"access":p.record.access})),
             "extensions": self.extensions
-                .iter()
+                .iter().filter(|_|self.prefs.keep_session && self.extensions_ready)
                 .map(|extension| json!({
                     "id": extension.id,
                     "name": extension.name,
@@ -3642,21 +3889,18 @@ impl App {
                     "manifest_version": extension.manifest_version,
                     "enabled": extension.enabled,
                     "pinned": extension.pinned,
+                    "description":extension.description,"access":extension.access,"signed":extension.signed,"icon":extension.icon,
+                    "options":extension.options_page.is_some(),
                     "has_page": extension.launch_url().is_some(),
                 }))
                 .collect::<Vec<_>>(),
-            "extensions_supported": self
-                .tabs
-                .iter()
-                .find_map(|tab| tab.webview.as_ref())
-                .and_then(|webview| extensions::profile_for_webview(webview).ok())
-                .is_some_and(|profile| extensions::profile_supports_extensions(&profile)),
+            "extensions_supported": self.extensions_ready,
             "extensions_enabled": self.prefs.extensions_enabled,
             "extensions_standard_only": !self.prefs.keep_session,
             "notice": self.notice,
             "downloads_dir": downloads::downloads_dir().to_string_lossy(),
             "userscripts_dir": store::userscript_dir().to_string_lossy(),
-            "userscripts": store::userscript_catalog()
+            "userscripts": self.settings_userscripts
                 .iter()
                 .map(|policy| json!({
                     "name": policy.name,
@@ -3736,6 +3980,10 @@ impl App {
         };
         self.ui_msgs += 1;
         match msg.cmd.as_str() {
+            "ready" => {
+                self.chrome_ready = true;
+                self.push_state()
+            }
             "navigate" => {
                 if let Some(text) = msg.text {
                     self.navigate_active(&text);
@@ -3785,6 +4033,69 @@ impl App {
             "tabpin" => {
                 if let Some(id) = msg.id {
                     self.set_tab_pinned(id, msg.allow.unwrap_or(true));
+                }
+            }
+            "tabmove" => {
+                let from = self
+                    .tabs
+                    .iter()
+                    .position(|t| Some(t.id) == msg.id && !t.pinned);
+                let to = msg
+                    .position
+                    .filter(|i| self.tabs.get(*i).is_some_and(|t| !t.pinned));
+                if let (Some(from), Some(to)) = (from, to) {
+                    let t = self.tabs.remove(from);
+                    self.tabs.insert(to, t);
+                    self.persist_session();
+                    self.push_state();
+                }
+            }
+            "sitezoom" => {
+                if let Some(tab) = self.tabs.get(self.active_index()) {
+                    if let Some(origin) =
+                        features::origin_of(&tab.url).filter(|_| self.prefs.keep_session)
+                    {
+                        if msg.allow == Some(true) {
+                            self.prefs.site_zoom.insert(origin, tab.zoom);
+                        } else {
+                            self.prefs.site_zoom.remove(&origin);
+                        }
+                        self.notice = Some(match self.prefs.save() {
+                            Ok(()) => "Site zoom preference saved".into(),
+                            Err(e) => e.to_string(),
+                        });
+                        self.push_state();
+                    }
+                }
+            }
+            "reader" | "pip" => {
+                let script = if msg.cmd == "reader" {
+                    include_str!("../assets/reader.js")
+                } else {
+                    include_str!("../assets/pip.js")
+                };
+                if self
+                    .tabs
+                    .get(self.active_index())
+                    .is_some_and(|tab| features::origin_of(&tab.url).is_some())
+                {
+                    let requested_tab = self.active_id;
+                    let done = ExecuteScriptCompletedHandler::create(Box::new(
+                        move |hr, result| {
+                            if hr.is_err() || result != "true" {
+                                with_app(|app| {
+                                    if app.active_id == requested_tab {
+                                        app.notice=Some("Page has no readable article or supported playing video".into());
+                                        app.push_state();
+                                    }
+                                });
+                            }
+                            Ok(())
+                        },
+                    ));
+                    self.with_active(|wv| unsafe {
+                        let _ = wv.ExecuteScript(&HSTRING::from(script), &done);
+                    });
                 }
             }
             "tabmovepinned" => {
@@ -3949,6 +4260,66 @@ impl App {
                 }
                 self.push_state();
             }
+            "updatefilters" => self.update_filters(),
+            "refreshpanel" => {
+                if msg.allow == Some(true) {
+                    self.settings_userscripts = store::userscript_catalog();
+                }
+                self.push_state();
+            }
+            "dnssettings" => {
+                use windows::core::{w, PCWSTR};
+                let result = unsafe {
+                    windows::Win32::UI::Shell::ShellExecuteW(
+                        None,
+                        w!("open"),
+                        w!("ms-settings:network-status"),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                if result.0 as isize <= 32 {
+                    self.notice =
+                        Some("Open Windows Network & internet settings to configure DNS".into());
+                    self.push_state();
+                }
+            }
+            "blocking" | "siteblocking" => {
+                let enabled = msg.allow.unwrap_or(false);
+                let previous = self.blocking.prefs.enabled;
+                let site = if msg.cmd == "siteblocking" {
+                    Some(
+                        self.tabs
+                            .get(self.active_index())
+                            .map(|tab| tab.url.as_str())
+                            .unwrap_or_default(),
+                    )
+                } else {
+                    None
+                };
+                match self
+                    .blocking
+                    .configure(enabled, msg.text, site, !self.prefs.keep_session)
+                {
+                    Ok(()) => {
+                        self.notice = Some(
+                            "Protection saved. Reload to apply to existing page resources.".into(),
+                        );
+                        if previous != self.blocking.prefs.enabled {
+                            for view in self.tabs.iter().filter_map(|tab| tab.webview.as_ref()) {
+                                if crate::blocker::filters(view, enabled).is_err() {
+                                    self.notice = Some(
+                                        "Filtering is unavailable on this WebView2 runtime".into(),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => self.notice = Some(e),
+                }
+                self.push_state();
+            }
             "siteprivacy" => {
                 let origin = msg.origin.unwrap_or_default();
                 let profile = msg.action.unwrap_or_else(|| "balanced".into());
@@ -4066,6 +4437,7 @@ impl App {
                 self.open_internal_page(&which);
             }
             "reloaduserscripts" => {
+                self.settings_userscripts = store::userscript_catalog();
                 for idx in 0..self.tabs.len() {
                     self.reinstall_scripts(idx);
                     if let Some(wv) = self.tabs[idx].webview.clone() {
@@ -4082,6 +4454,7 @@ impl App {
                 let domains = msg.domains.unwrap_or_default();
                 match store::save_userscript_policy(&name, enabled, &domains) {
                     Ok(()) => {
+                        self.settings_userscripts = store::userscript_catalog();
                         self.notice = Some(if enabled {
                             format!("Enabled userscript {name}")
                         } else {
@@ -4100,9 +4473,14 @@ impl App {
                 }
                 self.push_state();
             }
+            "extensionapprove" => self.approve_extension(msg.allow == Some(true)),
+            "extensionmove" => {
+                self.reorder_extension(&msg.target.unwrap_or_default(), msg.allow == Some(true))
+            }
+            "extensionreload" => self.reload_extension(&msg.target.unwrap_or_default()),
             "extensioninstall" => {
                 let path = msg.text.unwrap_or_default();
-                self.install_extension(&path);
+                self.install_extension(&path, msg.allow == Some(true));
             }
             "extensiontoggle" => {
                 self.set_extension_enabled(
@@ -4214,6 +4592,11 @@ impl App {
     /// tabs and starts blank so Private URLs can never flow into the Standard
     /// session history (or vice versa).
     fn switch_session_mode(&mut self, old_keep_session: bool) {
+        self.blocking.reset_session();
+        self.review = None;
+        if self.install_job.take().is_some() {
+            self.install_busy = false;
+        }
         if old_keep_session {
             self.session.dirty = false;
             self.session.tab_records = self
@@ -4588,7 +4971,7 @@ fn web_error_message(status: i32) -> &'static str {
         10 => "The server reset the connection",
         11 => "The network connection was lost",
         12 => "Cannot connect to the server",
-        13 => "The server name could not be resolved",
+        13 => "DNS could not resolve the server name. Check the address, connection and Windows encrypted DNS settings",
         14 => "The navigation was canceled",
         15 => "The redirect failed",
         17 => "Authentication credentials are required",
@@ -4709,6 +5092,8 @@ const WM_NEW_IDENTITY: u32 = WM_APP + 1;
 const WM_RECOVER_TAB: u32 = WM_APP + 2;
 const WM_FLUSH_STATE: u32 = WM_APP + 3;
 const WM_FLUSH_SESSION: u32 = WM_APP + 4;
+const WM_FILTERS_READY: u32 = WM_APP + 6;
+const WM_EXTENSION_READY: u32 = WM_APP + 5;
 const MEDIA_TIMER_ID: usize = 1;
 
 /// Wipe every profile, close every tab and start fresh.
@@ -4761,6 +5146,14 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         }
         WM_RECOVER_TAB => {
             with_app(|a| a.recover_tab(wp.0 as u64));
+            LRESULT(0)
+        }
+        WM_FILTERS_READY => {
+            with_app(|a| a.finish_filters());
+            LRESULT(0)
+        }
+        WM_EXTENSION_READY => {
+            with_app(|a| a.review_extension());
             LRESULT(0)
         }
         WM_FLUSH_STATE => {
@@ -4852,6 +5245,7 @@ mod tests {
 
     #[test]
     fn network_errors_are_actionable_without_bypassing_certificates() {
+        assert!(web_error_message(13).contains("DNS"));
         assert_eq!(web_error_message(12), "Cannot connect to the server");
         assert!(web_error_message(5).contains("certificate"));
         assert!(web_error_message(17).contains("Authentication"));

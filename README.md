@@ -22,6 +22,8 @@
 
 ---
 
+See the [Windows guide](docs/WINDOWS.md) for installation and the [upgrade report](docs/WINDOWS-UPGRADE.md) for measured performance, compatibility and known limits.
+
 ### The idea
 
 Chrome's interface, without Chrome's appetite for your data.
@@ -42,14 +44,15 @@ yours: pages render with the platform engine, everything else is written here in
 | | |
 |---|---|
 | **Chrome‑grade muscle memory** | Tab strip with rounded active tabs, "+" where you expect it, pill omnibox, star, profile bubble, ⋮ menu. |
-| **Real tabs** | Pin, mute, duplicate, context actions, per-tab zoom, startup pages and lazy restore. |
+| **Real tabs** | Pin, mute, duplicate, drag to reorder, search and restore. Windows also has named session groups and a vertical tab list. |
 | **Bookmarks that stay put** | Responsive overflow, nested folders, edit/move/import/export, favicons and migration backup. |
-| **Instant zoom** | Ctrl +/−/0 scales the page *and* the interface, remembers it per tab, and restores it next launch. |
+| **Page zoom** | Ctrl +/−/0 adjusts the active page. In Windows Standard Session, use the menu to remember zoom for a site. |
 | **Find in page** | Ctrl+F, live highlighting, Esc to dismiss. |
 | **Themes** | Light, Dark, Graphite, Sepia, Midnight and Nord — a shared palette on both engines, remembered between sessions. |
 | **Search choices** | Built-in engines (DuckDuckGo, Google, Bing, Brave, Startpage, GronnFalk) plus custom engines. |
 | **Downloads** | Configurable folder, pause/resume/cancel, speed/ETA/search/open/reveal and history. |
-| **Extensions** | Opt-in WebView2 Manifest V3 lifecycle plus separately consented userscripts. |
+| **Extensions** | Opt-in local MV3 directories and verified CRX3 packages on Windows. Review permissions and pin declared extension pages. Userscripts have separate consent. |
+| **Windows protection** | Optional domain and resource filters with site exceptions, local rules and a manually refreshed domain list. |
 
 ---
 
@@ -162,21 +165,19 @@ cargo build --release
 Supported today: **Linux x86_64** (GTK3 + WebKitGTK 4.1) and **Windows 10/11 x86_64**
 (Win32 + WebView2). macOS and Android are not supported; see `ROADMAP.md`.
 
-### Under the hood
+### Linux engine notes
 
 - **Rust**, GTK3, WebKitGTK — ~1.8k lines, one file, no framework.
 - **Fast where it counts:** ~0.5 s cold start, ~0% idle CPU, ~380 MB with a page open
   (≈320 MB in low‑memory mode). The idle number came from killing WebKitGTK's
   overlay‑scrollbar repaint loop, which quietly burns ~19% CPU in most WebKit shells.
-- **Small surface:** no background services, no privileged daemons, no injected network
-  proxy — the whole browser is one process you can `kill`.
+- The browser has no privileged daemon or injected network proxy. Both engines manage child processes.
 
 ---
 
 ### Roadmap
 
-EasyList‑derived filtering · per‑site zoom memory · incognito windows · keyboard‑driven
-tab search · optional tracker blocking with a per‑site shield · packaged `.deb`/`.rpm`.
+See the [roadmap](ROADMAP.md) for future work and the [Windows upgrade report](docs/WINDOWS-UPGRADE.md) for current support.
 
 ---
 

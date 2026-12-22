@@ -59,6 +59,7 @@ test harness that measures what a page can see.
   requires a restart, and third-party code is installed only into the Standard
   content profile; the privileged browser UI has a separate profile. Existing
   userscripts remain independently consented and domain-scoped.
+* **Request filtering on Windows** is initially off. The built-in rules run locally. A manual list refresh contacts pgl.yoyo.org over HTTPS and exposes your network address. It sends no page URL, cookie or history. Custom rules and Standard exceptions persist in blocking.json. Private exceptions stay in memory. The separate Windows DNS link does not apply or verify an encrypted resolver.
 * **Favicon caching is local.** WebView2 favicon bytes are cached under the
   browser UI directory. Bookmark metadata rejects remote favicon URLs so
   rendering the bookmark bar does not add third-party requests.

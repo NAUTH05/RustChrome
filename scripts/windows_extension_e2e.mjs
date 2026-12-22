@@ -1,5 +1,6 @@
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -45,11 +46,11 @@ writeFileSync(
 );
 writeFileSync(
   join(fixture, "worker.js"),
-  "chrome.runtime.onInstalled.addListener(() => chrome.storage.local.set({ worker: 'ready' }));\n",
+  "chrome.runtime.onInstalled.addListener(() => chrome.storage.local.set({ worker: 'ready' })); chrome.runtime.onMessage.addListener((m,s,reply)=>{fetch(m.url).then(r=>r.text()).then(reply);return true});",
 );
 writeFileSync(
   join(fixture, "content.js"),
-  "document.documentElement.dataset.rcExtension = 'yes';",
+  "document.documentElement.dataset.rcExtension = 'yes'; chrome.runtime.sendMessage({url:location.origin+'/translation'}).then(result=>document.documentElement.dataset.translation=result);",
 );
 writeFileSync(
   join(fixture, "options.html"),
@@ -72,6 +73,7 @@ writeFileSync(
 );
 
 const server = createServer((_request, response) => {
+  if(_request.url==="/translation"){response.end("Xin chào");return;}
   response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
   response.end("<!doctype html><title>extension test page</title>ordinary page");
 });
@@ -142,7 +144,29 @@ function check(ok, label, detail = "") {
   console.log(`${ok ? "ok  " : "FAIL"} ${label}${detail ? ` (${detail})` : ""}`);
 }
 
-const child = spawn(exe, [], {
+function signedFixture(type, entry="popup.html", wrongIdentity=false) {
+  const zip = execFileSync("python", ["-c", [
+    "import io,sys,zipfile,json", "buf=io.BytesIO()",
+    "with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z:",
+    ' z.writestr("manifest.json",json.dumps(dict(name="Signed Fixture",version="1.0",manifest_version=3,action=dict(default_popup="popup.html"))))',
+    ' z.writestr(sys.argv[1],"<title>Signed popup</title>")',
+    "sys.stdout.buffer.write(buf.getvalue())",
+  ].join("\n"),entry]);
+  const { publicKey, privateKey } = generateKeyPairSync(type, type==="rsa" ? {modulusLength:2048} : {namedCurve:"prime256v1"});
+  const key = publicKey.export({type:"spki",format:"der"});
+  const hash = createHash("sha256").update(key).digest().subarray(0,16);
+  const id = [...hash].flatMap(b=>[b>>4,b&15]).map(n=>String.fromCharCode(97+n)).join("");
+  const le = n => {const b=Buffer.alloc(4);b.writeUInt32LE(n);return b};
+  const vint = n => n<128 ? [n] : [128|(n&127),...vint(n>>>7)];
+  const field = (n,b) => Buffer.concat([Buffer.from([...vint(n*8+2),...vint(b.length)]),b]);
+  if(wrongIdentity) hash[0]^=1;
+  const data = field(1,hash);
+  const signature = sign("sha256",Buffer.concat([Buffer.from("CRX3 SignedData\0"),le(data.length),data,zip]),privateKey);
+  const header = Buffer.concat([field(type==="rsa"?2:3, Buffer.concat([field(1,key),field(2,signature)])),field(10000,data)]);
+  return {id, bytes:Buffer.concat([Buffer.from("Cr24"),le(3),le(header.length),header,zip])};
+}
+
+const launch = () => spawn(exe, [], {
   env: {
     ...process.env,
     LOCALAPPDATA: root,
@@ -150,8 +174,9 @@ const child = spawn(exe, [], {
   },
 });
 
+let child = launch();
 try {
-  const chrome = await ui();
+  let chrome = await ui();
   check(
     !(await evaluate(chrome, "document.documentElement.dataset.rcExtension")),
     "MV3 content scripts cannot inject into the privileged UI profile before install",
@@ -162,6 +187,8 @@ try {
   });
 
   await send({ cmd: "extensioninstall", text: invalid });
+  await until("developer mode required", async () => (await evaluate(chrome, "window.__rustChromeState.notice"))?.includes("developer mode"));
+  await send({ cmd: "extensioninstall", allow: true, text: invalid });
   await until("invalid MV2 rejected", async () =>
     (await evaluate(chrome, "window.__rustChromeState.notice"))?.includes("Manifest V3"));
   const invalidCount = await evaluate(
@@ -174,7 +201,16 @@ try {
     `count=${invalidCount}`,
   );
 
-  await send({ cmd: "extensioninstall", text: fixture });
+  const link=join(root,"junction");
+  symlinkSync(fixture,link,"junction");
+  await send({cmd:"extensioninstall",allow:true,text:link});
+  await until("junction veto",async()=> (await evaluate(chrome,"window.__rustChromeState.notice"))?.includes("reparse"));
+  check(true,"junction source rejected");
+  await send({ cmd: "extensioninstall", allow: true, text: fixture });
+  const review = await until("permission review", () => evaluate(chrome,"window.__rustChromeState.extension_review"));
+  check(review.access.some(p=>p.includes("<all_urls>")) && !review.signed, "unsigned folder and broad permissions disclosed");
+  check((await evaluate(chrome,"window.__rustChromeState.extensions.length")) === baselineExtensions.length, "nothing installs before approval");
+  await evaluate(chrome, "document.querySelector('#extension-approve').click()");
   const extension = await until("MV3 extension installed", async () => {
     const state = await evaluate(chrome, "window.__rustChromeState");
     return state?.extensions?.find((item) => item.name === "RustChrome MV3 Probe");
@@ -206,6 +242,9 @@ try {
     JSON.stringify(coexist),
   );
 
+  await until("translation through extension worker",async()=>await evaluate(content,"document.documentElement.dataset.translation==='Xin chào'"));
+  const response=await evaluate(content,"fetch('/translation').then(r=>r.status)");
+  check(response===200,"translation fixture HTTP endpoint responds");
   await send({ cmd: "extensiontoggle", target: extension.id, allow: false });
   await until("extension disabled", async () => {
     const state = await evaluate(chrome, "window.__rustChromeState");
@@ -242,6 +281,68 @@ try {
     (await evaluate(chrome, "document.querySelectorAll('#extension-toolbar .extension-button').length")) === 1);
   check(pinned, "extension page launcher can be pinned to the toolbar");
 
+  await evaluate(chrome, "document.querySelector('#extension-toolbar button').click()");
+  const action = await until("declared page", async()=> (await targets()).find(t=>t.url === "chrome-extension://"+extension.id+"/popup.html"));
+  await until("action context ready",()=>evaluate(action,"document.readyState==='complete' && document.title==='MV3 action'"));
+  const originalCount = (await evaluate(chrome,"window.__rustChromeState.tabs.length"));
+  await evaluate(action, "(()=>{try{chrome.webview.postMessage({cmd:'newtab'})}catch{}})()");
+  await sleep(300);
+  check(await evaluate(chrome,"window.__rustChromeState.tabs.length") === originalCount, "action page cannot dispatch privileged commands");
+  for (let round=0; round<3; round++) {
+    const id=await evaluate(chrome,"window.__rustChromeState.tabs.find(t=>t.active).id");
+    await send({cmd:"closetab",id});
+    await until("action closed",async()=>!(await targets()).some(t=>t.url===action.url));
+    await evaluate(chrome,"document.querySelector('#extension-toolbar button').click()");
+    await until("action reopened",async()=> {
+      const opened = (await targets()).find(t=>t.url===action.url);
+      return opened && await evaluate(opened,"document.readyState==='complete' && document.title==='MV3 action'");
+    });
+  }
+  check(await evaluate(chrome,"window.__rustChromeState.controllers") === originalCount,"repeated action tabs release controllers");
+  const signed = signedFixture("rsa");
+  const packageFile = join(root,"probe.crx");
+  const tampered = Buffer.from(signed.bytes);
+  tampered[tampered.length-9] ^= 1;
+  for (const [bytes,reason] of [[tampered,"signature"],[signedFixture("ec","../bad.js").bytes,"Unsafe extension path"],[signedFixture("ec","popup.html",true).bytes,"signing identity"],[signed.bytes.subarray(0,11),"Malformed"]]) {
+    writeFileSync(packageFile,bytes);
+    await send({cmd:"extensioninstall",text:packageFile});
+    await until(reason,async()=> (await evaluate(chrome,"window.__rustChromeState.notice"))?.includes(reason));
+    check(true,"rejected package · "+reason);
+  }
+  for(const fixture of [signedFixture("ec"),signed]) {
+    writeFileSync(packageFile,fixture.bytes);
+    await send({cmd:"extensioninstall",text:packageFile});
+    const reviewed = await until("signed review",()=>evaluate(chrome,"window.__rustChromeState.extension_review"));
+    check(reviewed.id===fixture.id && reviewed.signed, "verified full signature and expected identity");
+    await send({cmd:"extensionapprove",allow:fixture===signed});
+    await until("approval complete",async()=>!await evaluate(chrome,"window.__rustChromeState.extension_review || window.__rustChromeState.install_busy"));
+  }
+  const installed = await evaluate(chrome,"window.__rustChromeState");
+  check(installed.extensions.some(r=>r.id===signed.id && r.signed),"runtime ID equals CRX identity",installed.notice);
+  if(installed.extensions.some(r=>r.id===signed.id)) {
+    await send({cmd:"extensionpin",target:signed.id,allow:true});
+    await send({cmd:"extensionmove",target:signed.id,allow:false});
+    await until("pinned order",async()=>await evaluate(chrome,"document.querySelector('#extension-toolbar button')?.title.startsWith('Signed Fixture')"));
+    await evaluate(chrome,"document.getElementById('toolbar').style.width='495px'");
+    await until("overflow",async()=>await evaluate(chrome,"document.querySelectorAll('#extension-toolbar .hidden').length===2 && document.querySelectorAll('#extension-menu .row').length>=2"));
+    check(true,"toolbar ordering and puzzle menu overflow");
+    execFileSync("powershell",["-NoProfile","-Command","(Get-Process -Id "+child.pid+").CloseMainWindow() | Out-Null"]);
+    await until("browser shutdown",()=>child.exitCode!==null);
+    await sleep(800);
+    child=launch(); chrome=await ui();
+    await until("restored pin order",async()=>await evaluate(chrome,"document.querySelector('#extension-toolbar button')?.title.startsWith('Signed Fixture')"));
+    check(await evaluate(chrome,"!document.documentElement.dataset.rcExtension"), "extension ordering persists and privileged chrome remains isolated after restart");
+    await send({cmd:"extensionremove",target:signed.id});
+    await until("signed removal",async()=>!(await evaluate(chrome,"window.__rustChromeState.extensions")).some(r=>r.id===signed.id));
+  }
+  await send({cmd:"setpref",key:"keep_session",value:false});
+  await until("private session",()=>evaluate(chrome,"window.__rustChromeState.extensions_standard_only && !window.__rustChromeState.extensions.length && window.__rustChromeState.controllers === 1"));
+  await send({cmd:"navigate",text:page+"private"});
+  const privatePage=await until("private page",async()=> (await targets()).find(t=>t.url===page+"private"));
+  await until("private context",()=>evaluate(privatePage,"document.readyState==='complete'"));
+  check(await evaluate(privatePage,"!document.documentElement.dataset.rcExtension"),"private content cannot inherit the Standard extension");
+  await send({cmd:"setpref",key:"keep_session",value:true});
+  await until("standard profile ready",()=>evaluate(chrome,"window.__rustChromeState.extensions.length>0 && window.__rustChromeState.controllers===1"));
   await send({ cmd: "extensionremove", target: extension.id });
   await until("extension removed", async () => {
     const state = await evaluate(chrome, "window.__rustChromeState");

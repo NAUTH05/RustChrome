@@ -86,19 +86,19 @@ pub fn new_tab_html(
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>New Tab</title><style>
 *{{box-sizing:border-box}}
-body{{margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;
+body{{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;
 font-family:arial,sans-serif;background:{bg};color:{fg};{background}}}
-.logo{{font-size:72px;letter-spacing:-4px;font-weight:500;margin-bottom:26px;user-select:none}}
-form{{width:min(584px,86vw)}}
-input{{width:100%;height:46px;background:{field};color:{fg};border:1px solid {field_border};border-radius:24px;padding:0 20px;font-size:16px;outline:none}}
-input:hover,input:focus{{box-shadow:0 1px 6px rgba(32,33,36,.28);border-color:rgba(223,225,229,0)}}
-.btns{{margin-top:28px;display:flex;gap:12px;justify-content:center}}
+.logo{{font-size:clamp(38px,10vw,72px);overflow-wrap:anywhere;letter-spacing:-.045em;font-weight:500;margin-bottom:26px;user-select:none}}
+form{{width:min(584px,100%);margin-inline:auto}}
+input{{display:block;appearance:none;width:100%;height:46px;line-height:22px;background:{field};color:{fg};border:1px solid {field_border};border-radius:24px;padding:0 20px;font-size:16px;outline:none}}
+input:hover,input:focus{{box-shadow:0 1px 6px rgba(32,33,36,.28);border-color:{field_border}}}
+.btns{{margin-top:24px;display:flex;flex-wrap:wrap;gap:12px;justify-content:center}}
 button{{background:{btn_bg};border:1px solid {btn_bg};border-radius:4px;color:{btn_fg};font-size:14px;
 padding:10px 18px;cursor:pointer}}
 button:hover{{box-shadow:0 1px 1px rgba(0,0,0,.1);border-color:{field_border}}}
-.foot{{position:fixed;bottom:20px;font-size:12px;color:{foot}}}
+.foot{{padding:12px 0 18px;text-align:center;font-size:12px;color:{foot}}}
 a{{color:#1a73e8;text-decoration:none}}
-main{{width:min(760px,92vw);text-align:center;padding:30px 0 70px}}
+main{{width:min(760px,92vw);margin-block:auto;text-align:center;padding:24px 0}}
 body.compact main{{padding-top:20px}}body.compact .logo{{font-size:48px;margin-bottom:18px}}
 section{{margin-top:24px;text-align:left}}h2{{font-size:12px;color:{foot};font-weight:600;margin:0 0 10px;text-transform:uppercase;letter-spacing:.08em}}
 .shortcuts{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}}
@@ -107,11 +107,10 @@ section{{margin-top:24px;text-align:left}}h2{{font-size:12px;color:{foot};font-w
 .shortcut-icon{{width:24px;height:24px;border-radius:7px;background:{btn_bg};color:{btn_fg};display:grid;place-items:center;flex:0 0 auto;font-weight:700}}
 </style></head><body class="{layout}"><main>
 {logo}
-<form id="f"><input id="q" autofocus placeholder="Search Google or type a URL" autocomplete="off"></form>
+<form id="f"><input id="q" aria-label="Search" autofocus placeholder="Search {engine_label}" autocomplete="off"></form>
 <div class="btns"><button id="sb">{search_label}</button><button id="lucky">I'm Feeling Lucky</button></div>
-{shortcuts}{favorite_section}
+{shortcuts}{favorite_section}</main>
 <div class="foot">RustChrome v{version} &middot; <a href="https://github.com/RustChrome/RustChrome">github</a></div>
- </main>
 <script>
 const TEMPLATE = {template_json};
 const ROOT = {root_json};
@@ -134,6 +133,7 @@ document.getElementById('lucky').addEventListener('click', () => {{
 }});
 </script>
 </body></html>"#,
+        engine_label = esc(label),
         version = env!("CARGO_PKG_VERSION"),
         template_json = serde_json::to_string(&template).unwrap_or_else(|_| "\"\"".into()),
         root_json = serde_json::to_string(
@@ -179,7 +179,7 @@ fn local_background_css(raw: &str) -> String {
         .unwrap_or_default()
 }
 
-fn base64_encode(bytes: &[u8]) -> String {
+pub(crate) fn base64_encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {

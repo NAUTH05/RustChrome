@@ -38,7 +38,7 @@ reported and the code is fixed.
 | Bookmarks | 80-item overflow, folders, migration backup, resize/DPI, keyboard, favicon cache and management | Windows |
 | Startup/pins | four startup modes, active restore, lazy controllers, Standard pin restore and Private pin exclusion | Windows |
 | Tab controls | context menu, duplicate, pinned close protection, mute isolation and custom shortcuts | Windows |
-| MV3 extensions | unpacked install, MV3 content/service worker/storage/options, enable/remove and UI-profile isolation | Windows |
+| MV3 extensions | local folder review, CRX3 signatures, translation fixture, storage, options, toolbar and UI isolation | Windows |
 | Downloads | custom folder, pause/resume/cancel, speed/ETA/reason, search/open/reveal and restart history | Windows |
 
 ## Measurements
@@ -159,12 +159,9 @@ QA: https://github.com/RustChrome/RustChrome/actions/runs/50513594214 (Linux + W
 
 * No GPU/hardware acceleration verification — untested, may be used or not
   depending on the engine.
-* Linux has userscripts only. Windows supports opt-in unpacked MV3 extensions
-  through WebView2, but not Web Store/CRX installation or host action popups.
+* Linux has userscripts only. Windows supports opt-in local MV3 folders and verified CRX3 packages. Store acquisition and native browser-action popup dispatch remain unavailable.
 * No password manager, no autofill, no sync, no accounts, no telemetry.
-* No ad or tracker blocker. Neither engine exposes a request-blocking API here;
-  tracking prevention (Windows) and ITP (Linux) are engine heuristics, not a
-  blocker, and no blocked-request count is shown because none is available.
+* Windows has optional document resource filtering and session counters. It does not cover worker traffic, cosmetic filtering or video ads. See the [Windows upgrade report](WINDOWS-UPGRADE.md) for the test matrix and workload procedure.
 * No Tor integration and no claim of anonymity. IP address is untouched.
 * No macOS or Android target.
 * No PDF viewer beyond what the engine renders inline.

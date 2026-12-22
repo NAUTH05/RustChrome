@@ -107,7 +107,8 @@ pub fn prepare(webview: &ICoreWebView2) -> Origin {
     let dir = rc_core::data_dir().join("ui");
     let html = themed_chrome_html();
     let written = std::fs::create_dir_all(&dir).is_ok()
-        && std::fs::write(dir.join("chrome.html"), &html).is_ok();
+        && (std::fs::read(dir.join("chrome.html")).is_ok_and(|cached| cached == html.as_bytes())
+            || std::fs::write(dir.join("chrome.html"), &html).is_ok());
 
     if written {
         if let Ok(w3) = webview.cast::<ICoreWebView2_3>() {

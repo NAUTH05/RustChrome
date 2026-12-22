@@ -79,7 +79,7 @@ APIs remain native WebView2 shell behavior.
 | `%LOCALAPPDATA%\RustChrome\bookmarks.json` | bookmarks |
 | `%LOCALAPPDATA%\RustChrome\session.json` | Standard pinned/startup metadata; never Private browsing history |
 | `%LOCALAPPDATA%\RustChrome\downloads.json` | completed/interrupted download history |
-| `%LOCALAPPDATA%\RustChrome\extensions.json` | managed unpacked MV3 extension metadata |
+| `%LOCALAPPDATA%\RustChrome\extensions.json` | managed MV3 extension metadata and pin order |
 | `%LOCALAPPDATA%\RustChrome\userscripts\` | discovered `.js` files; disabled until approved for explicit domains |
 | `%LOCALAPPDATA%\RustChrome\UserData\` | WebView2 user-data folder containing the isolated Standard and InPrivate profiles |
 | configured folder or `%USERPROFILE%\Downloads` | downloads |
@@ -102,20 +102,29 @@ The generated new-tab page is local-first: user shortcuts, favorite bookmarks,
 light/dark layout and an optional local PNG/JPEG/WebP background. It performs no
 startup network request.
 
+## Everyday controls
+
+Search Settings by keyword. Appearance includes a System palette that follows the color scheme reported by the UI WebView. Right-click a regular tab to create or join a named group. Click its colored label to collapse it. The active tab stays visible. Group names and membership last for the current window. Drag within the pinned or regular set to reorder. Enable **Vertical tabs** in Settings → Tabs to replace the strip with a list opened from the header. Ctrl+Shift+A still searches tabs.
+
+Use the menu to open text-only Reader mode on an article or to start picture-in-picture for an eligible playing video. Click the button on the video page to grant the required gesture. Sites and runtimes can decline PiP. Zoom applies to the current tab. Standard Session can remember or forget a separate zoom for an exact origin. Settings → Performance counts content controllers separately from the browser interface. Background tabs stay running.
+
 ## Extensions
 
-Native Chromium extensions are **off by default** to preserve the lightweight
-startup path. Enable them in Settings → Extensions and restart before installing
-an unpacked Manifest V3 directory. The privileged UI then uses the
-`RustChromeUI` profile, while extensions install only into the Standard content
-profile. Private Session cannot install or inherit persistent extension state.
+1. Choose Standard Session. Turn on **Enable native extensions** in Settings → Extensions and restart. Enabling the environment uses a dedicated RustChromeUI profile. Extensions belong to Standard content. Userscript consent is separate.
+2. Enter an absolute local path to a signed CRX3 file. For an unsigned MV3 directory, first check **Developer mode**. RustChrome takes a managed copy. Only use packages from authors you trust.
+3. Click **Review** and check the name, version, signer ID, requested permissions and injection sites. Cancel or choose **Approve and install**. A valid signature identifies the key that signed those bytes. It provides no assurance that the author is trustworthy.
+4. Open the puzzle menu to pin or unpin. Manage order, options, enablement, reload and removal in Settings. Reload cycles the installed copy. Editing the original folder does not update that copy. The toolbar launches the declared extension page in a content tab. An action that depends on a Chrome popup or temporary activeTab grant may fail.
 
-Verified extension behavior is install, list, enable, disable, remove, content
-scripts, service workers, storage, options pages and pinned exact-page launchers.
-WebView2 exposes no host API for invoking a browser-action popup, so RustChrome
-opens an allowed options/action page in a tab rather than claiming native popup
-compatibility. CRX/Web Store installation and BiliTranslate-specific compatibility
-are not verified.
+Web Store URLs, automatic downloads and in-place updates are unsupported. Removing an extension can erase its storage. See the [compatibility report](WINDOWS-UPGRADE.md) before relying on a specific package.
+
+## Request filtering and DNS
+
+In Settings → Privacy and security, **Block ads and trackers** enables local rules. The optional **Download** button fetches Peter Lowe’s list directly from pgl.yoyo.org. Updates are manual. One custom rule per line matches a domain and subdomains. Add a resource type or use @@ to allow an exception. For example, these rules block scripts from ads.example.org except on its static host.
+
+    ads.example.org$script
+    @@static.ads.example.org
+
+The other supported types are $image, $style and $ping. A bare domain matches all four. Open site information next to the address to see the session total or allow the current host, then reload the page. Standard exceptions persist. Private exceptions end with the session. Filter settings and downloaded lists are shared browser preferences. The Windows settings link opens the OS network configuration. RustChrome cannot verify encrypted DNS use for an individual request.
 
 ## Privacy model on Windows
 

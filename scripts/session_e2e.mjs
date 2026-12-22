@@ -193,6 +193,10 @@ try {
   await expectData(KEPT, "Standard: data survives menu Quit");
   await close();
 
+  await launch();
+  await expectData(KEPT, "Standard: data survives a third consecutive restart");
+  await close();
+
   for (const how of ["window", "menu"]) {
     await launch(true);
     await writeData();

@@ -36,7 +36,8 @@ the dashboard — already lives in `rc-core` and is tested there.
 | `webview.rs` | WebView2 environment/controller lifecycle and failure reporting |
 | `app.rs` | tabs/startup/pins/audio, bookmarks, downloads, extensions, permissions, layout |
 | `permissions.rs` | WebView2 profile permission reconciliation and native state mapping |
-| `extensions.rs` | validated unpacked MV3 install/list/enable/remove and exact extension-page allow-lists |
+| extensions.rs and extensions/crx.rs | MV3 permission review, signed CRX3 verification, managed staging, Profile7 lifecycle and exact extension pages |
+| blocker.rs | WebView2 resource filters, compiled domain rules, private exceptions and manual WinHTTP refresh |
 | `chrome.rs` | the HTML UI bridge: message types, load, post |
 | `privacy.rs` | WebView2 settings that WebKitGTK exposes differently |
 | `downloads.rs` | destination policy, pause/resume metadata, history and collision handling |

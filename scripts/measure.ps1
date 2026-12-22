@@ -10,7 +10,12 @@ $oldLocal = $env:LOCALAPPDATA
 $oldLog = $env:RUSTCHROME_STARTUP_LOG
 
 function Get-TreeIds([int]$RootId) {
-    $all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId
+    # Windows keeps the original parent PID when the parent exits. A recycled
+    # PID must never attribute an unrelated application to this benchmark.
+    $start = (Get-Process -Id $RootId -ErrorAction Stop).StartTime
+    $all = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
+        Where-Object { $_.CreationDate -ge $start } |
+        Select-Object ProcessId, ParentProcessId
     $ids = @($RootId)
     $frontier = @($RootId)
     while ($frontier.Count -gt 0) {
@@ -54,8 +59,8 @@ try {
             $ids = Get-TreeIds $process.Id
             $before = Get-TreeStats $ids
         } catch {
-            Stop-Process -Id $process.Id -ErrorAction SilentlyContinue
-            Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
+            if (!$process.HasExited) { $process.CloseMainWindow() | Out-Null }
+            if ($process.WaitForExit(15000)) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
             throw
         }
         Start-Sleep -Seconds 5
@@ -74,14 +79,15 @@ try {
             IdleCpuMs5s = [math]::Round($after.Cpu - $before.Cpu)
             IdleCpuPercent = [math]::Round(($after.Cpu - $before.Cpu) / 50, 2)
         }
-        (Get-Process -Id $process.Id -ErrorAction SilentlyContinue).CloseMainWindow() | Out-Null
-        Wait-Process -Id $process.Id -Timeout 15 -ErrorAction SilentlyContinue
-        foreach ($processId in $ids) {
-            if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
-                Stop-Process -Id $processId -ErrorAction SilentlyContinue
-            }
+        $children = @(Get-Process -Id $ids -ErrorAction SilentlyContinue | Where-Object {
+            $_.ProcessName -eq 'msedgewebview2' -and $_.StartTime -ge $process.StartTime
+        })
+        $process.CloseMainWindow() | Out-Null
+        if (!$process.WaitForExit(15000)) { throw "Browser did not close normally. Kept $root" }
+        foreach ($child in $children) {
+            if (!$child.HasExited -and !$child.WaitForExit(15000)) { throw "WebView2 still running. Kept $root" }
         }
-        Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 1
     }
 } finally {

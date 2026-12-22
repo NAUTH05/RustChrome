@@ -76,8 +76,9 @@ tabs and recently closed URLs are not persisted.
   retain filename sanitization/collision protection. Unicode bidi controls are
   stripped, and executable/script/shortcut types cannot use the Open action;
   users must review them in the containing folder.
-- Extension content scripts and ordinary pages cannot receive or invoke the
-  privileged host-message bridge.
+- The privileged host accepts commands only from the trusted UI controller and origin. A WebView2 object may exist in content. Posting a browser command from the test extension had no effect.
+- Local CRX3 verification checks all supported proofs and the signed identity before bounded archive extraction. Both developer folders and verified packages require explicit review. The [upgrade report](WINDOWS-UPGRADE.md) describes supported formats, storage risk and rollback limits.
+- Network filtering uses document resource contexts. Optional downloads use a fixed, certificate-validated HTTPS endpoint with redirects, authentication and cookies disabled.
 
 Known extension limitation: public WebView2 profile APIs support extension
 lifecycle, but not a host browser-action popup event. RustChrome exposes a pinned

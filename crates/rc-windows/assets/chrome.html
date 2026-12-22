@@ -102,13 +102,14 @@
   .tb:hover:not(:disabled) { background: var(--btn-hover); color: var(--text); }
   #urlwrap { flex: 1; min-width: 0; margin: 0 6px; position: relative; display: flex; align-items: center; }
   #urlicon {
-    position: absolute; left: 8px; top: 1px; width: 28px; height: 28px;
+    position: absolute; left: 6px; top: 50%; transform: translateY(-50%); width: 28px; height: 28px;
     color: var(--btn-fg); display: flex; align-items: center; justify-content: center;
     border-radius: 999px; z-index: 1; cursor: pointer;
   }
   #urlicon:hover { background: var(--btn-hover); color: var(--text); }
   #omnibox {
-    width: 100%; min-height: 30px; padding: 8px 16px 8px 38px;
+    width: 100%; min-width: 0; height: 34px; line-height: 20px; padding: 0 14px 0 38px;
+    appearance: none; user-select: text; cursor: text;
     font-size: 14px; font-family: inherit;
     background: var(--url-bg); color: var(--url-fg);
     border: 1px solid transparent; border-radius: 999px; outline: none;
@@ -134,6 +135,9 @@
   .extension-button:hover { color: var(--text); outline: 1px solid var(--sep); }
 
   /* the 2px progress line the GTK build draws above the page */
+  @media (max-width: 530px) { #avatar, #forward { display: none; } #toolbar { padding-inline: 4px; } }
+  @media (max-width: 340px) { #back, #reload, #star { display: none; } }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   #progress { height: 2px; background: transparent; overflow: hidden; }
   #progress.on { background: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
   @keyframes pulse { 0%,100% { opacity: .25 } 50% { opacity: 1 } }
@@ -191,7 +195,21 @@
     border: 1px solid var(--sep); border-radius: 10px;
     box-shadow: 0 8px 28px rgba(0,0,0,.35); overflow: hidden;
   }
-  #menu { top: 74px; right: 8px; width: 300px; padding: 6px 0; }
+  #vertical-switch, #private-badge, .group-chip { padding: 7px 10px; font-size:12px; color:var(--tab-text); white-space:nowrap; }
+  #vertical-switch, .group-chip { max-width:42vw; overflow:hidden; text-overflow:ellipsis; border-radius:7px; background:var(--tab-hover); }
+  #private-badge { font-weight:600; align-self:center; }
+  #panel-vertical { top:44px; left:6px; width:min(310px,90vw); max-height:calc(100vh - 60px); overflow:auto; padding:6px; }
+  #panel-vertical #tabs { flex-direction:column; align-items:stretch; }
+  #panel-vertical .tab { max-width:none; width:100%; border-radius:6px; }
+  #panel-vertical .tab.pinned .title { display:block; }
+  .group-chip { flex:0 0 auto; max-width:140px; text-align:left; border-left:4px solid var(--group); }
+  .tab.grouped { box-shadow:inset 0 -3px var(--group); }
+  .group-form { display:grid; gap:6px; padding:10px 14px; border-top:1px solid var(--sep); }
+  .group-form input, #settings-filter { color:var(--url-fg); background:var(--url-bg); border:1px solid var(--sep); border-radius:7px; padding:7px 10px; }
+  #settings-filter { width:calc(100% - 32px); margin:4px 16px 10px; }
+  .filtered-out { display:none !important; }
+  .tab:focus-visible, button:focus-visible { outline:2px solid var(--btn-fg); outline-offset:-3px; }
+  #menu { overflow:auto; max-height:calc(100vh - 86px); top: 74px; right: 8px; width: 300px; padding: 6px 0; }
   #panel-site { top: 74px; left: 44px; width: 460px; max-width: calc(100vw - 60px); max-height: calc(100vh - 86px); overflow: auto; }
   .permission-title { font-size: 13px; font-weight: 600; color: var(--menu-fg); }
   .permission-state { font-size: 11px; color: var(--btn-fg); margin-top: 2px; }
@@ -205,13 +223,29 @@
   .item .key { color: var(--btn-fg); font-size: 11px; }
   .sep { height: 1px; background: var(--sep); margin: 6px 0; }
 
-  #panel-settings { top: 74px; right: 8px; width: 420px; max-height: 72vh; overflow: auto; }
+  #panel-extensions { width:min(312px,80vw); overflow:auto; max-height:68vh; }
+  #extension-list .row { flex-direction:column; align-items:stretch; overflow-wrap:anywhere; }
+  #extension-menu button { text-align:left; overflow-wrap:anywhere; }
+  #extension-summary { white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
+  #custom-filters { display:block; width:calc(100% - 36px); margin:8px 18px; resize:vertical; font:inherit; padding:9px; border:1px solid var(--sep); background:var(--url-bg); color:var(--url-fg); border-radius:8px; }
+  #extension-review { padding:12px 18px; background:var(--url-bg); }
+  #panel-settings { top: 74px; right: 8px; width: min(420px, 96vw); max-height: 72vh; overflow: auto; }
+  #panel-settings .row > * { min-width:0; overflow-wrap:anywhere; }
+  #panel-settings .row > select { max-width:60%; }
+  #panel-settings .row > .toggle { min-width:38px; }
+  #panel-settings .row > .link { min-width:max-content; }
+  #panel-settings #bookmark-editor { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:8px 12px; }
+  #bookmark-editor #bm-parent, #bookmark-editor #bm-name { grid-column:1 / -1; width:100%; max-width:100%; }
+  #bookmark-editor #bm-url { width:100%; }
+  #panel-settings .row:has(#rule-host) { flex-wrap:wrap; gap:8px; }
+  #panel-settings #rule-host { flex-basis:100% !important; }
+  #panel-downloads, #panel-closed, #tabsearch, #menu { max-width:calc(100vw - 16px); }
   .settings-nav {
     position: sticky; top: 0; z-index: 2; display: flex; gap: 6px; padding: 6px 14px 10px;
-    background: var(--menu-bg); border-bottom: 1px solid var(--sep); overflow-x: auto;
+    background: var(--menu-bg); border-bottom: 1px solid var(--sep); overflow-x: auto; scrollbar-width:thin;
   }
   .settings-nav button { flex: 0 0 auto; padding: 5px 8px; border-radius: 999px; background: var(--url-bg); font-size: 11px; }
-  .settings-section { margin: 18px 18px 4px; font-size: 12px; color: var(--btn-fg); text-transform: uppercase; letter-spacing: .08em; }
+  .settings-section { scroll-margin-top:60px; margin: 18px 18px 4px; font-size: 12px; color: var(--btn-fg); text-transform: uppercase; letter-spacing: .08em; }
   .panel-head {
     display: flex; align-items: center; justify-content: space-between;
     padding: 14px 18px 8px; font-size: 15px; font-weight: 600; color: var(--menu-fg);
@@ -251,7 +285,9 @@
 <body>
 <div id="chrome">
   <div id="headerbar">
-    <div id="tabs"></div>
+    <span id="private-badge" class="hidden" title="Private browsing session">Private</span>
+    <button id="vertical-switch" class="hidden" aria-haspopup="dialog" title="Show vertical tabs">Tabs</button>
+    <div id="tabs" role="tablist"></div>
     <button id="newtab" title="New tab (Ctrl+T)" aria-label="New tab">+</button>
   </div>
 
@@ -278,6 +314,9 @@
       <svg width="16" height="16" viewBox="0 0 16 16"><path d="M8 2.6l1.7 3.4 3.8.6-2.7 2.7.6 3.7L8 11.3l-3.4 1.7.6-3.7L2.5 6.6l3.8-.6z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
     </button>
     <div id="extension-toolbar" aria-label="Pinned extensions"></div>
+    <button class="tb" id="extension-toggle" aria-label="Extensions" title="Extensions">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M4 5h5a3 3 0 1 1 6 0h5v5a3 3 0 1 1 0 6v5h-6a3 3 0 1 0-6 0H4v-6a3 3 0 1 0 0-6Z"/></svg>
+    </button>
     <button id="avatar" title="RustChrome" aria-label="Profile">T</button>
     <button class="tb" id="menu-btn" title="Customise and control RustChrome" aria-label="Menu">
       <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="3" r="1.35" fill="currentColor"/><circle cx="8" cy="8" r="1.35" fill="currentColor"/><circle cx="8" cy="13" r="1.35" fill="currentColor"/></svg>
@@ -314,6 +353,8 @@
       <option value="strict">Strict</option>
     </select>
   </div>
+  <div class="row"><div><div class="label">Ad and tracker blocking</div><div class="hint" id="site-count"></div></div>
+    <button class="link" id="site-block"></button></div>
   <div id="site-permissions"></div>
   <div class="row"><div class="hint">Reset affects only this permission at this site. It does not delete cookies, logins, bookmarks or browsing storage.</div></div>
 </div>
@@ -328,6 +369,10 @@
   <div class="sep"></div>
   <button class="item" data-act="zin"><span>Zoom in</span><span class="key">Ctrl++</span></button>
   <button class="item" data-act="zout"><span>Zoom out</span><span class="key">Ctrl+-</span></button>
+  <button class="item" data-act="reader">Reader mode</button>
+  <button class="item" data-act="pip">Picture-in-picture</button>
+  <button class="item" data-act="rememberzoom">Remember zoom for this site</button>
+  <button class="item" data-act="forgetzoom">Forget site zoom</button>
   <button class="item" data-act="zreset"><span>Reset zoom</span><span class="key" id="zoomlabel">(100%)</span></button>
   <div class="sep"></div>
   <button class="item" data-act="downloads-folder"><span>Downloads folder</span></button>
@@ -348,8 +393,15 @@
   <button class="item" data-act="quit"><span>Quit</span><span class="key">Ctrl+Q</span></button>
 </div>
 
+<div id="panel-vertical" class="panel hidden" role="dialog" aria-label="Vertical tabs"></div>
+<div id="panel-extensions" class="panel hidden" role="dialog" aria-label="Extensions">
+  <div class="panel-head">Extensions<button class="fb" data-close="panel-extensions" aria-label="Close">✕</button></div>
+  <div id="extension-menu"></div>
+  <button class="item" id="extension-manage">Manage extensions…</button>
+</div>
 <div id="panel-settings" class="panel hidden">
   <div class="panel-head"><span>Settings</span><button class="fb" data-close="panel-settings">✕</button></div>
+  <input type="search" id="settings-filter" placeholder="Search settings" aria-label="Search settings">
   <div class="settings-nav">
     <button data-settings-section="settings-general">General</button>
     <button data-settings-section="settings-startup">On startup</button>
@@ -373,6 +425,7 @@
   </div>
 
   <h2 class="settings-section" id="settings-appearance">Appearance</h2>
+  <div class="row"><label for="palette">Browser theme</label><select id="palette"></select></div>
   <div class="row">
     <div><div class="label">Force dark pages</div><div class="hint">Invert ordinary page colors locally</div></div>
     <button class="toggle" data-pref="force_dark"></button>
@@ -395,6 +448,16 @@
   <div id="shortcut-list"></div>
 
   <h2 class="settings-section" id="settings-privacy">Privacy and security</h2>
+  <div class="row"><div><div class="label">Block ads and trackers</div><div class="hint">Filters third-party scripts, images, styles and pings. Use Site information to allow a site. Reload after changes.</div></div>
+    <button id="block-toggle" class="toggle" aria-label="Block ads and trackers"></button></div>
+  <div class="row"><div><div class="label">Peter Lowe’s domain list</div><div id="filter-status" class="hint"></div></div>
+    <button class="link" id="filter-update">Download</button></div>
+  <div class="row"><div class="hint">Downloads from pgl.yoyo.org only when requested. Your address is visible to the provider. No page URLs are sent.</div></div>
+  <div class="row"><label for="custom-filters">Custom rules</label><button class="link" id="filter-save">Save rules</button></div>
+  <textarea id="custom-filters" rows="4" maxlength="16384" placeholder="ads.example.com$image&#10;@@cdn.ads.example.com"></textarea>
+  <div class="row"><div class="hint">One domain per line. Prefix @@ to allow it or add $script, $image, $style or $ping to limit the rule.</div></div>
+  <div class="row"><div><div class="label">Secure DNS</div><div class="hint">WebView2 uses the system and runtime resolver. Configure DNS over HTTPS or a custom template in Windows if available. Encryption status is unavailable here.</div></div>
+    <button class="link" id="dns-settings">Windows settings</button></div>
   <div class="row">
     <div><div class="label">Strict mode</div><div class="hint">Deny WebGL and remove WebRTC entirely. Breaks some sites; off by default.</div></div>
     <button class="toggle" data-pref="strict"></button>
@@ -409,9 +472,17 @@
     <div><div class="label">Chromium extensions</div><div class="hint" id="extension-support">Unpacked Manifest V3 directories in Standard Session</div></div>
   </div>
   <div class="row">
-    <input id="extension-path" placeholder="Path to unpacked Manifest V3 extension"
+    <label class="hint"><input type="checkbox" id="developer-mode"> Developer mode for unsigned folders</label>
+  </div>
+  <div class="row">
+    <input id="extension-path" aria-label="Local extension path" placeholder="Local .crx or unpacked MV3 folder"
            style="flex:1;min-width:0;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
     <button class="link" id="extension-install">Install</button>
+  </div>
+  <div id="extension-review" class="hidden">
+    <p id="extension-summary"></p>
+    <button class="link" id="extension-approve">Approve and install</button>
+    <button class="link" id="extension-cancel">Cancel</button>
   </div>
   <div id="extension-list"></div>
   <div class="row"><div class="hint">Extensions are third-party code. Review manifest permissions and source. Browser action popups are exposed as separate extension pages only; WebView2 does not provide a native host action-popup event.</div></div>
@@ -425,6 +496,7 @@
   <div id="userscript-list" class="list"></div>
 
   <h2 class="settings-section" id="settings-tabs">Tabs</h2>
+  <div class="row"><div><div class="label">Vertical tabs</div><div class="hint">Open the tab list from the header. Right-click a tab to group it for this session.</div></div><button class="toggle" data-pref="vertical_tabs" aria-label="Vertical tabs"></button></div>
   <div class="row">
     <div><div class="label">Session</div><div class="hint">Private and Standard are isolated; switching closes every tab and starts blank</div></div>
     <select id="session-mode">
@@ -465,12 +537,12 @@
            style="flex:1;min-width:0;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
     <button class="link" id="bm-import">Import</button>
   </div>
-  <div class="row">
+  <div class="row" id="bookmark-editor">
     <select id="bm-parent" aria-label="Bookmark parent folder"><option value="">Bookmarks root</option></select>
     <input id="bm-name" placeholder="Name" aria-label="Bookmark name"
-           style="min-width:110px;flex:1;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+           style="min-width:0;flex:1;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
     <input id="bm-url" placeholder="https://example.com/" aria-label="Bookmark URL"
-           style="min-width:150px;flex:2;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+           style="min-width:0;flex:2;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
     <button class="link" id="bm-add">Add</button>
     <button class="link" id="bm-add-folder">Folder</button>
   </div>
@@ -521,7 +593,7 @@
   </div>
 
   <h2 class="settings-section" id="settings-performance">Performance</h2>
-  <div class="row"><div><div class="label">Smart memory saver</div><div class="hint">Off. Automatic tab suspension is not enabled when unsaved content cannot be proven safe.</div></div></div>
+  <div class="row"><div><div class="label">Open tabs</div><div class="hint" id="view-count"></div><div class="hint">Restored background tabs load when selected. Running tabs stay active for media, calls and unsaved work.</div></div></div>
   <h2 class="settings-section" id="settings-shortcuts">Keyboard shortcuts</h2>
   <div id="shortcut-bindings"></div>
   <div class="sep"></div>
@@ -730,8 +802,9 @@
       let used = 0;
       const hiddenNodes = [];
       const roots = state?.bookmark_tree || [];
+      const widths = buttons.map(button => button.getBoundingClientRect().width);
       buttons.forEach((button, index) => {
-        const width = button.getBoundingClientRect().width;
+        const width = widths[index];
         if (used + width > available) {
           button.classList.add("hidden");
           if (roots[index]) hiddenNodes.push(roots[index]);
@@ -854,6 +927,50 @@
     }
   }
 
+  // Membership is scoped to live, unpinned IDs and never enters session storage.
+  const tabGroups = new Map();
+  const groupColors = {Blue:"#508be8", Green:"#27986a", Amber:"#cc8a23", Violet:"#976ce0", Rose:"#db607f"};
+  function groupControls(panel, tab) {
+    const form = document.createElement("form");
+    form.className = "group-form";
+    const current = tabGroups.get(tab.id);
+    const choices = [...new Set(tabGroups.values())];
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", "Tab group");
+    select.add(new Option("New group", ""));
+    choices.forEach((g, i) => select.add(new Option(g.name, String(i), false, g === current)));
+    const name = document.createElement("input");
+    name.placeholder = "Group name"; name.maxLength = 40; name.required = true;
+    name.setAttribute("aria-label", "Group name");
+    const color = document.createElement("select");
+    color.setAttribute("aria-label", "Group color");
+    for (const [label, hex] of Object.entries(groupColors)) color.add(new Option(label, hex));
+    const selected = () => choices[select.selectedIndex - 1];
+    select.onchange = () => {
+      name.value = selected()?.name || "";
+      color.value = selected()?.color || groupColors.Blue;
+    };
+    select.onchange();
+    const save = document.createElement("button");
+    save.className = "link"; save.textContent = "Save group";
+    form.append(select, name, color, save);
+    form.onsubmit = e => {
+      e.preventDefault();
+      if (!name.value.trim()) return;
+      const group = selected() || {};
+      Object.assign(group, {name:name.value.trim(), color:color.value, collapsed:false});
+      tabGroups.set(tab.id, group);
+      closePanels(); render(state);
+    };
+    if (current) {
+      const remove = document.createElement("button");
+      remove.type = "button"; remove.className = "link"; remove.textContent = "Remove from group";
+      remove.onclick = () => { tabGroups.delete(tab.id); closePanels(); render(state); };
+      form.append(remove);
+    }
+    panel.append(form);
+  }
+
   function openTabContext(tab, x, y) {
     const panel = $("panel-tab-context");
     panel.textContent = "";
@@ -888,23 +1005,151 @@
       toast("Page URL copied");
     });
     panel.appendChild(copy);
+    if (!tab.pinned) groupControls(panel, tab);
     openPanel("panel-tab-context");
+    panel.scrollTop = 0;
     panel.style.left = Math.max(8, Math.min(x, window.innerWidth - 240)) + "px";
     panel.style.top = Math.max(48, Math.min(y, window.innerHeight - 360)) + "px";
   }
+
+  function renderExtensions(s) {
+    const bar = $("extension-toolbar"), menu = $("extension-menu");
+    const signature = JSON.stringify(s.extensions);
+    if (bar.dataset.ready && signature === extensionSignature) return;
+    extensionSignature = signature;
+    bar.dataset.ready = "true";
+    bar.replaceChildren(); menu.replaceChildren();
+    for (const ext of s.extensions || []) {
+      const label = ext.name + (ext.has_page ? " · Open extension page in a tab" : " · No declared page");
+      const launch = () => { closePanels(); post({cmd:"extensionopen",target:ext.id}); };
+      if (ext.enabled && ext.pinned) {
+        const button = document.createElement("button");
+        button.className = "extension-button";
+        if (ext.icon?.startsWith("data:image/png;base64,")) {
+          const image = document.createElement("img");
+          image.width = image.height = 18; image.alt = ""; image.src = ext.icon;
+          button.append(image);
+        } else button.textContent = Array.from(ext.name)[0]?.toUpperCase() || "?";
+        button.title = label; button.setAttribute("aria-label", label);
+        button.disabled = !ext.has_page; button.onclick = launch;
+        bar.append(button);
+      }
+      const row = document.createElement("div"); row.className = "row";
+      const name = document.createElement("button"); name.className = "link";
+      name.textContent = ext.name + (ext.enabled ? "" : " (off)"); name.title = label;
+      name.disabled = !ext.enabled || !ext.has_page; name.onclick = launch;
+      const pin = document.createElement("button"); pin.className = "link";
+      pin.textContent = ext.pinned ? "Unpin" : "Pin";
+      pin.onclick = () => post({cmd:"extensionpin", target:ext.id, allow:!ext.pinned});
+      row.append(name,pin); menu.append(row);
+    }
+    fitExtensions();
+  }
+  let extensionSignature = "";
+  function fitExtensions() {
+    const capacity = Math.max(0,Math.min(8,Math.floor(($("toolbar").clientWidth - 510) / 30)));
+    const buttons = [...$("extension-toolbar").children];
+    buttons.forEach((button,i)=>button.classList.toggle("hidden",i>=capacity));
+    const overflow = buttons.length - capacity;
+    $("extension-toggle").title = overflow > 0 ? "Extensions · " + overflow + " more pinned" : "Extensions";
+  }
+  new ResizeObserver(fitExtensions).observe($("toolbar"));
+  $("extension-toggle").onclick = () => {
+    const rect = $("extension-toggle").getBoundingClientRect();
+    const panel = $("panel-extensions");
+    panel.style.top = rect.bottom + 6 + "px";
+    panel.style.right = Math.max(6, innerWidth - rect.right) + "px";
+    openPanel(panel.id);
+    panel.querySelector("button:not(:disabled)")?.focus();
+  };
+  $("extension-manage").onclick = () => {
+    openPanel("panel-settings"); $("settings-extensions").scrollIntoView();
+  };
+  $("extension-approve").onclick = () => post({cmd:"extensionapprove",allow:true});
+  $("extension-cancel").onclick = () => post({cmd:"extensionapprove",allow:false});
+
+  const systemDark = matchMedia("(prefers-color-scheme: dark)");
+  function syncTheme() {
+    const theme = systemDark.matches ? "dark" : "light";
+    if (state?.prefs.follow_system && state.prefs.theme !== theme)
+      post({cmd:"setpref", key:"theme", value:theme});
+  }
+  function chooseTheme(value) {
+    const follow = value === "system";
+    if (state.prefs.follow_system !== follow) post({cmd:"setpref", key:"follow_system", value:follow});
+    if (!follow) post({cmd:"setpref", key:"theme", value});
+  }
+  systemDark.addEventListener("change", syncTheme);
+  $("palette").onchange = e => chooseTheme(e.target.value);
+  $("vertical-switch").onclick = () => {
+    openPanel("panel-vertical");
+    $("tabs").querySelector(".tab.active, .group-chip")?.focus();
+  };
+  function filterSettings() {
+    const term = $("settings-filter").value.trim().toLowerCase();
+    for (const heading of document.querySelectorAll(".settings-section")) {
+      const elements = [heading];
+      let next = heading.nextElementSibling;
+      while (next && !next.matches(".settings-section")) {
+        elements.push(next); next = next.nextElementSibling;
+      }
+      const hide = term && !elements.some(el => el.textContent.toLowerCase().includes(term));
+      elements.push(document.querySelector('[data-settings-section="' + heading.id + '"]'));
+      elements.forEach(el => el?.classList.toggle("filtered-out", !!hide));
+    }
+  }
+  $("settings-filter").oninput = filterSettings;
 
   function render(s) {
     state = s;
     window.__rustChromeState = s;
     document.documentElement.dataset.theme = s.prefs.theme || "light";
 
-    const tabs = $("tabs");
+    syncTheme();
+    $("private-badge").classList.toggle("hidden", s.prefs.keep_session);
+    const canSaveZoom = s.prefs.keep_session && !!s.site?.origin;
+    for (const el of document.querySelectorAll('[data-act="rememberzoom"],[data-act="forgetzoom"]')) el.disabled = !canSaveZoom;
+    const tabs = $("tabs"), vertical = s.prefs.vertical_tabs;
+    $("vertical-switch").classList.toggle("hidden", !vertical);
+    $("vertical-switch").textContent = "Tabs (" + s.tabs.length + ")  ▾  " + (s.tabs.find(t=>t.active)?.title || "");
+    if (vertical && tabs.parentNode !== $("panel-vertical")) $("panel-vertical").append(tabs);
+    if (!vertical && tabs.parentNode !== $("headerbar")) $("headerbar").insertBefore(tabs,$("newtab"));
+    tabs.setAttribute("aria-orientation", vertical ? "vertical" : "horizontal");
+    const focused = document.activeElement.closest(".tab")?.dataset.id;
     tabs.textContent = "";
+    const ids = new Set(s.tabs.filter(t => !t.pinned).map(t => t.id));
+    for (const id of tabGroups.keys()) if (!ids.has(id)) tabGroups.delete(id);
+    const drawn = new Set();
     for (const t of s.tabs) {
+      const group = tabGroups.get(t.id);
+      if (group && !drawn.has(group)) {
+        drawn.add(group);
+        const chip = document.createElement("button");
+        chip.className = "group-chip";
+        chip.title = group.name;
+        chip.textContent = (group.collapsed ? "▸ " : "▾ ") + group.name;
+        chip.style.setProperty("--group", group.color);
+        chip.setAttribute("aria-expanded", String(!group.collapsed));
+        chip.onclick = () => { group.collapsed = !group.collapsed; render(state); };
+        tabs.append(chip);
+      }
+      if (group?.collapsed && !t.active) continue;
       const el = document.createElement("div");
       el.className = "tab" + (t.active ? " active" : "") + (t.pinned ? " pinned" : "");
       el.dataset.id = t.id;
-      el.draggable = !!t.pinned;
+      el.draggable = true;
+      el.title = t.title;
+      el.tabIndex = 0;
+      el.setAttribute("role", "tab");
+      el.setAttribute("aria-selected", String(t.active));
+      if (group) {
+        el.classList.add("grouped");
+        el.style.setProperty("--group",group.color);
+        el.title = group.name + " · " + t.title;
+      }
+      el.onkeydown = e => {
+        if (e.target === el && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); el.click(); }
+      };
 
       if (t.favicon) {
         const favicon = document.createElement("img");
@@ -944,7 +1189,10 @@
       el.appendChild(close);
       if (t.pinned) close.classList.add("hidden");
 
-      el.addEventListener("click", () => post({ cmd: "activate", id: t.id }));
+      el.addEventListener("click", () => {
+        if (vertical) closePanels();
+        post({ cmd: "activate", id: t.id });
+      });
       el.addEventListener("contextmenu", (event) => {
         event.preventDefault();
         openTabContext(t, event.clientX, event.clientY);
@@ -954,17 +1202,23 @@
         event.dataTransfer.setData("text/plain", String(t.id));
       });
       el.addEventListener("dragover", (event) => {
-        if (t.pinned) event.preventDefault();
+        event.preventDefault();
       });
       el.addEventListener("drop", (event) => {
         event.preventDefault();
         const id = Number(event.dataTransfer.getData("text/plain"));
+        if (!t.pinned) {
+          const position = state.tabs.findIndex(tab => tab.id === t.id);
+          if (id && position >= 0) post({cmd:"tabmove", id, position});
+          return;
+        }
         const pinnedIds = (state?.tabs || []).filter((tab) => tab.pinned).map((tab) => tab.id);
         const position = pinnedIds.indexOf(t.id);
         if (id && position >= 0) post({ cmd: "tabmovepinned", id, position });
       });
       el.addEventListener("auxclick", (e) => { if (e.button === 1) post({ cmd: "closetab", id: t.id }); });
       tabs.appendChild(el);
+      if (focused === el.dataset.id) el.focus({preventScroll:true});
     }
     const activeTab = tabs.querySelector(".tab.active");
     if (activeTab) activeTab.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -979,6 +1233,16 @@
     $("icon-lock").classList.toggle("hidden", !secure);
     $("icon-search").classList.toggle("hidden", secure);
     renderSite(s);
+    const rules = s.blocking;
+    $("block-toggle").classList.toggle("on", rules.enabled);
+    $("block-toggle").setAttribute("aria-pressed", String(rules.enabled));
+    $("filter-status").textContent = rules.cached ? rules.cached + " cached domains" : "Optional · built-in rules work offline";
+    $("filter-update").disabled = rules.updating;
+    $("filter-update").textContent = rules.updating ? "Updating…" : (rules.cached ? "Update" : "Download");
+    if (!$("custom-filters").dataset.dirty) $("custom-filters").value = rules.custom;
+    $("site-count").textContent = rules.enabled ? rules.blocked + " requests blocked this session" : "Off in Privacy settings";
+    $("site-block").disabled = !rules.enabled || !s.site?.origin;
+    $("site-block").textContent = rules.excepted ? "Protect this site" : "Allow this site";
 
     $("back").disabled = !s.can_back;
     $("forward").disabled = !s.can_forward;
@@ -988,6 +1252,9 @@
     $("fplabel").textContent = "Anti-fingerprinting: " + (s.prefs.antifp ? "on" : "off");
     $("fdlabels").textContent = "Force dark pages: " + (s.prefs.force_dark ? "on" : "off");
     for (const toggle of document.querySelectorAll("[data-pref]")) {
+      if (!toggle.hasAttribute("aria-label")) {
+        toggle.setAttribute("aria-label", toggle.closest(".row")?.querySelector(".label")?.textContent || toggle.dataset.pref);
+      }
       const on = !!s.prefs[toggle.dataset.pref];
       toggle.classList.toggle("on", on);
       toggle.setAttribute("aria-pressed", String(on));
@@ -1010,12 +1277,73 @@
       }
       scheduleBookmarkLayout();
     }
-    renderBookmarkManager(s.bookmark_tree || []);
 
     const fb = $("findbar");
     fb.classList.toggle("hidden", !s.find.open);
     if (s.find.open) $("findcount").textContent = (s.find.index || 0) + "/" + (s.find.count || 0);
 
+    if (!$("panel-settings").classList.contains("hidden")) renderSettings(s);
+    renderExtensions(s);
+    if (!s.prefs.keep_session || !s.prefs.extensions_enabled) {
+      $("developer-mode").checked = false;
+      $("extension-path").value = "";
+    }
+    const review = s.extension_review;
+    $("extension-review").classList.toggle("hidden", !review);
+    $("extension-summary").textContent = review ? [review.name + " · " + review.version,
+      review.signed ? "Signature verified · " + review.id : "Unsigned developer folder",
+      "Only install if you trust the author. Access requested:",
+      ...(review.access.length ? review.access : ["No declared permissions"]),
+    ].join("\n") : "";
+    $("extension-install").textContent = s.install_busy ? "Checking…" : "Review";
+    $("extension-support").textContent = s.extensions_standard_only
+      ? "Switch to Standard Session to manage persistent extensions"
+      : !s.prefs.extensions_enabled
+        ? "Native extensions are off; enable and restart to install them"
+      : s.extensions_supported
+        ? "WebView2 Manifest V3 extension support is available"
+        : "Installed WebView2 Runtime does not expose extension APIs";
+    $("extension-install").disabled =
+      s.install_busy || !!review || s.extensions_standard_only || !s.prefs.extensions_enabled || !s.extensions_supported;
+    // recently closed
+    const cl = $("closed-list");
+    cl.textContent = "";
+    if (!s.closed || !s.closed.length) {
+      const e = document.createElement("div");
+      e.className = "empty";
+      e.textContent = "Nothing closed yet.";
+      cl.appendChild(e);
+    } else {
+      s.closed.forEach((c, i) => {
+        const b = document.createElement("button");
+        b.className = "item";
+        b.textContent = c.url;
+        b.addEventListener("click", () => { post({ cmd: "reopenat", index: i }); closePanels(); });
+        cl.appendChild(b);
+      });
+    }
+
+    // tab search results
+    if (s.tabsearch && s.tabsearch.open) renderTabSearch(s.tabsearch);
+
+    if (s.notice && s.notice !== lastNotice) {
+      lastNotice = s.notice;
+      toast(s.notice);
+    }
+
+    renderDownloads(s.downloads);
+    reportHeight();
+  }
+
+  function renderSettings(s) {
+    $("view-count").textContent = s.tabs.length + " tabs · " + s.controllers + " content controllers · 1 browser interface";
+    const palette = $("palette");
+    if (!palette.options.length) {
+      palette.add(new Option("System", "system"));
+      for (const [id,label] of s.themes) palette.add(new Option(label,id));
+    }
+    palette.value = s.prefs.follow_system ? "system" : s.prefs.theme;
+    renderBookmarkManager(s.bookmark_tree || []);
     const sel = $("engine");
     if (sel.options.length !== s.engines.length) {
       sel.textContent = "";
@@ -1076,26 +1404,6 @@
       }
     }
     $("us-dir").textContent = s.userscripts_dir;
-    const toolbar = $("extension-toolbar");
-    toolbar.textContent = "";
-    for (const extension of (s.extensions || []).filter((item) => item.enabled && item.pinned)) {
-      const button = document.createElement("button");
-      button.className = "extension-button";
-      button.textContent = (extension.name || "?").slice(0, 1).toUpperCase();
-      button.title = extension.name + (extension.has_page ? "" : " (no options/action page)");
-      button.disabled = !extension.has_page;
-      button.addEventListener("click", () => post({ cmd: "extensionopen", target: extension.id }));
-      toolbar.appendChild(button);
-    }
-    $("extension-support").textContent = s.extensions_standard_only
-      ? "Switch to Standard Session to manage persistent extensions"
-      : !s.prefs.extensions_enabled
-        ? "Native extensions are off; enable and restart to install them"
-      : s.extensions_supported
-        ? "WebView2 Manifest V3 extension support is available"
-        : "Installed WebView2 Runtime does not expose extension APIs";
-    $("extension-install").disabled =
-      s.extensions_standard_only || !s.prefs.extensions_enabled || !s.extensions_supported;
     const extensionList = $("extension-list");
     extensionList.textContent = "";
     if (!(s.extensions || []).length) {
@@ -1116,7 +1424,10 @@
         const hint = document.createElement("div");
         hint.className = "hint";
         hint.textContent = `MV${extension.manifest_version || 3} · v${extension.version || "?"} · ${extension.enabled ? "Enabled" : "Disabled"}`;
-        description.append(title, hint);
+        const access = document.createElement("div");
+        access.className = "hint";
+        access.textContent = [extension.signed ? "Verified CRX3" : "Local / unpacked", extension.description, ...(extension.access || [])].filter(Boolean).join(" · ");
+        description.append(title, hint, access);
         row.appendChild(description);
         const controls = document.createElement("div");
         controls.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end";
@@ -1134,10 +1445,13 @@
         };
         action(extension.enabled ? "Disable" : "Enable", "extensiontoggle", !extension.enabled);
         action(extension.pinned ? "Unpin" : "Pin", "extensionpin", !extension.pinned);
+        action("Move earlier", "extensionmove", false);
+        action("Move later", "extensionmove", true);
+        if (extension.enabled) action("Reload", "extensionreload", true);
         const open = document.createElement("button");
         open.className = "link";
         open.textContent = "Options";
-        open.disabled = !extension.has_page || s.extensions_standard_only;
+        open.disabled = !extension.enabled || !extension.options || s.extensions_standard_only;
         open.addEventListener("click", () => post({ cmd: "extensionoptions", target: extension.id }));
         controls.appendChild(open);
         const remove = document.createElement("button");
@@ -1244,27 +1558,6 @@
       });
     }
 
-    // recently closed
-    const cl = $("closed-list");
-    cl.textContent = "";
-    if (!s.closed || !s.closed.length) {
-      const e = document.createElement("div");
-      e.className = "empty";
-      e.textContent = "Nothing closed yet.";
-      cl.appendChild(e);
-    } else {
-      s.closed.forEach((c, i) => {
-        const b = document.createElement("button");
-        b.className = "item";
-        b.textContent = c.url;
-        b.addEventListener("click", () => { post({ cmd: "reopenat", index: i }); closePanels(); });
-        cl.appendChild(b);
-      });
-    }
-
-    // tab search results
-    if (s.tabsearch && s.tabsearch.open) renderTabSearch(s.tabsearch);
-
     // site rules
     const rl = $("rule-list");
     rl.textContent = "";
@@ -1299,13 +1592,7 @@
       el.appendChild(row);
     });
 
-    if (s.notice && s.notice !== lastNotice) {
-      lastNotice = s.notice;
-      toast(s.notice);
-    }
-
-    renderDownloads(s.downloads);
-    reportHeight();
+    if ($("settings-filter").value) filterSettings();
   }
 
   function renderSite(s) {
@@ -1545,7 +1832,7 @@
     // webview, which sits directly below the chrome. Rust clamps to the client
     // height. See #15.
     let panelOpen = false;
-    for (const id of ["menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "panel-bookmarks", "panel-bookmark-context", "panel-tab-context", "tabsearch"]) {
+    for (const id of ["menu", "panel-vertical", "panel-extensions", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "panel-bookmarks", "panel-bookmark-context", "panel-tab-context", "tabsearch"]) {
       const p = $(id);
       if (p && !p.classList.contains("hidden")) { panelOpen = true; break; }
     }
@@ -1553,11 +1840,11 @@
     if (h > 0 && Math.abs(h - lastHeight) >= 1) { lastHeight = h; post({ cmd: "height", height: h }); }
   }
   if (window.ResizeObserver) new ResizeObserver(reportHeight).observe($("chrome"));
-  if (window.ResizeObserver) new ResizeObserver(scheduleBookmarkLayout).observe($("bookmark-items"));
+  if (window.ResizeObserver) new ResizeObserver(scheduleBookmarkLayout).observe($("bookmarks"));
   window.addEventListener("resize", scheduleBookmarkLayout);
 
   function closePanels() {
-    for (const id of ["menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "panel-bookmarks", "panel-bookmark-context", "panel-tab-context", "tabsearch"]) $(id).classList.add("hidden");
+    for (const id of ["menu", "panel-vertical", "panel-extensions", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "panel-bookmarks", "panel-bookmark-context", "panel-tab-context", "tabsearch"]) $(id).classList.add("hidden");
     $("scrim").classList.remove("show");
     menuOpen = false;
     reportHeight();
@@ -1565,6 +1852,11 @@
   function openPanel(id) {
     closePanels();
     $(id).classList.remove("hidden");
+    if (id === "panel-settings" && state) {
+      $("settings-filter").value = ""; filterSettings(); renderSettings(state);
+      $(id).scrollTop = 0;
+    }
+    if (id === "panel-site" || id === "panel-settings") post({cmd:"refreshpanel",allow:id === "panel-settings"});
     $("scrim").classList.add("show");
     reportHeight();
   }
@@ -1573,6 +1865,12 @@
     event.stopPropagation();
     openPanel("panel-site");
   });
+  $("site-block").onclick = () => post({cmd:"siteblocking",allow:state.blocking.excepted});
+  $("block-toggle").onclick = () => post({cmd:"blocking",allow:!state.blocking.enabled});
+  $("filter-update").onclick = () => post({cmd:"updatefilters"});
+  $("dns-settings").onclick = () => post({cmd:"dnssettings"});
+  $("custom-filters").oninput = e => {e.target.dataset.dirty = "yes"};
+  $("filter-save").onclick = () => post({cmd:"blocking",allow:state.blocking.enabled,text:$("custom-filters").value});
   $("site-privacy").addEventListener("change", (event) => {
     const origin = state?.site?.origin;
     if (origin) {
@@ -1598,6 +1896,7 @@
   const box = $("omnibox");
   box.addEventListener("focus", () => box.select());
   box.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") {
       const text = box.value.trim();
       if (text) post({ cmd: "navigate", text });
@@ -1619,11 +1918,15 @@
     find: () => openFind(),
     zin: () => post({ cmd: "zoom", value: 0.1 }),
     zout: () => post({ cmd: "zoom", value: -0.1 }),
+    reader: () => post({cmd:"reader"}),
+    pip: () => post({cmd:"pip"}),
+    rememberzoom: () => post({cmd:"sitezoom", allow:true}),
+    forgetzoom: () => post({cmd:"sitezoom", allow:false}),
     zreset: () => post({ cmd: "zoomreset" }),
     "downloads-folder": () => post({ cmd: "openfolder", which: "downloads" }),
     "page-setup": () => post({ cmd: "page", which: "setup" }),
     "page-bookmarks": () => post({ cmd: "page", which: "bookmarks" }),
-    "page-extensions": () => post({ cmd: "page", which: "extensions" }),
+    "page-extensions": () => $("extension-manage").click(),
     "page-privacy": () => post({ cmd: "page", which: "privacy" }),
     downloads: () => openPanel("panel-downloads"),
     newidentity: () => {
@@ -1646,7 +1949,7 @@
       const list = state.themes || [["dark", "Dark"], ["light", "Light"]];
       const i = list.findIndex(([id]) => id === state.prefs.theme);
       const next = (i + 1) % list.length;
-      post({ cmd: "setpref", key: "theme", value: list[next][0] });
+      chooseTheme(list[next][0]);
     },
     settings: () => openPanel("panel-settings"),
     quit: () => post({ cmd: "quit" })
@@ -1657,7 +1960,7 @@
       const act = item.dataset.act;
       const fn = menuActions[act];
       if (fn) fn();
-      if (act !== "downloads" && act !== "settings") closePanels();
+      if (!["downloads", "settings", "page-extensions", "closed", "tabsearch"].includes(act)) closePanels();
     });
   }
   for (const b of document.querySelectorAll("[data-act]")) {
@@ -1684,7 +1987,7 @@
   });
   $("extension-install").addEventListener("click", () => {
     const path = $("extension-path").value.trim();
-    if (path) post({ cmd: "extensioninstall", text: path });
+    if (path) post({ cmd: "extensioninstall", text: path, allow: $("developer-mode").checked });
   });
   for (const button of document.querySelectorAll("[data-settings-section]")) {
     button.addEventListener("click", () => {
@@ -1798,10 +2101,11 @@
   $("findclose").addEventListener("click", () => post({ cmd: "findclose" }));
 
   document.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     const ctrl = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
     if (e.key === "Escape" && [
-      "menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed",
+      "menu", "panel-vertical", "panel-extensions", "panel-site", "panel-settings", "panel-downloads", "panel-closed",
       "panel-bookmarks", "panel-bookmark-context", "panel-tab-context", "tabsearch",
     ].some((id) => !$(id).classList.contains("hidden"))) {
       closePanels();
@@ -1860,6 +2164,7 @@
       if (e.data && typeof e.data === "object" && e.data.tabs) render(e.data);
     });
   }
+  post({cmd:"ready"});
   reportHeight();
 })();
 </script>

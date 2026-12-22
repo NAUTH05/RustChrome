@@ -287,9 +287,22 @@ try {
   check(!!nested && (await evaluate(nested, "!!window.opener")), "popups can create child popups with an opener");
 
   const tabsBeforeBurst = (await targets()).length;
-  await evaluate(opener, "burstPopups()");
-  await until("rapid popup cleanup", async () =>
-    (await targets()).length === tabsBeforeBurst, 15000);
+  const stats = process.argv.includes("--stats");
+  const sample = async label => {
+    if (!stats) return;
+    await sleep(1800);
+    const tree = JSON.parse(execFileSync("python", ["-c",
+      "import psutil,json,sys;p=psutil.Process(int(sys.argv[1]));ps=[p]+p.children(recursive=True);print(json.dumps(dict(count=len(ps),handles=sum(p.num_handles() for p in ps),rss=sum(p.memory_info().rss for p in ps)//1024,private=sum(p.memory_info().private for p in ps)//1024)))", child.pid]));
+    console.log("popup stats", JSON.stringify({label,targets:(await targets()).length,...tree}));
+  };
+  await sample("before");
+  for (let round=1;round<=(stats ? 3 : 1);round++) {
+    await evaluate(opener, "burstPopups()");
+    await sleep(500);
+    await until("rapid popup cleanup", async () =>
+      (await targets()).length === tabsBeforeBurst, 15000);
+    await sample(round);
+  }
   check(true, "rapid popup close cleans up initializing controllers");
 
   await evaluate(opener, "closeCall()");

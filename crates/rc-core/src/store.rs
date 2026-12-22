@@ -28,6 +28,7 @@ pub struct NewTabShortcut {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Prefs {
+    pub schema_version: u32,
     /// Theme id from `themes::THEMES` (e.g. "light", "dark", "nord"). Any
     /// unknown value is repaired to the default on load.
     pub theme: String,
@@ -53,6 +54,9 @@ pub struct Prefs {
     pub shortcuts: BTreeMap<String, String>,
     pub download_dir: String,
     pub extensions_enabled: bool,
+    pub vertical_tabs: bool,
+    pub follow_system: bool,
+    pub site_zoom: BTreeMap<String, f64>,
     /// User-defined search engines, in addition to the built-in list.
     pub engines: Vec<crate::features::CustomEngine>,
     pub show_bookmarks: bool,
@@ -70,6 +74,7 @@ pub struct Prefs {
 impl Default for Prefs {
     fn default() -> Self {
         Self {
+            schema_version: 2,
             theme: "light".to_string(),
             force_dark: false,
             antifp: true,
@@ -86,6 +91,9 @@ impl Default for Prefs {
             shortcuts: default_shortcuts(),
             download_dir: String::new(),
             extensions_enabled: false,
+            vertical_tabs: false,
+            follow_system: false,
+            site_zoom: BTreeMap::new(),
             engines: Vec::new(),
             show_bookmarks: true,
             // Same default as the GTK build (HOME + search are Google).
@@ -136,6 +144,10 @@ impl Prefs {
             p.theme = crate::themes::DEFAULT_ID.to_string();
         }
         p.zoom = p.zoom.clamp(0.25, 5.0);
+        p.site_zoom.retain(|origin, zoom| {
+            crate::features::origin_of(origin).as_ref() == Some(origin)
+                && (0.25..=5.).contains(zoom)
+        });
         p.startup_urls = crate::features::normalize_startup_urls(&p.startup_urls);
         p.new_tab_shortcuts.retain(|shortcut| {
             crate::features::safe_bookmark_url(&shortcut.url).is_some()
@@ -151,18 +163,25 @@ impl Prefs {
 
     pub fn save(&self) -> std::io::Result<()> {
         let path = Self::path();
-        if path.exists()
-            && std::fs::read_to_string(&path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-                .is_some_and(|value| value.get("startup_mode").is_none())
-        {
-            let backup = path.with_extension("json.bak");
-            if !backup.exists() {
-                let _ = std::fs::copy(&path, backup);
+        if path.exists() {
+            let raw = std::fs::read(&path)?;
+            let old: serde_json::Value = serde_json::from_slice(&raw)?;
+            let version = old["schema_version"].as_u64().unwrap_or(1);
+            if version > 2 || !old.is_object() {
+                return Err(std::io::Error::other(
+                    "Unsupported preference file, preserved original",
+                ));
+            }
+            if version < 2 {
+                let backup = path.with_extension("json.bak");
+                if !backup.exists() {
+                    write_atomic(&backup, &raw)?;
+                }
             }
         }
-        let s = serde_json::to_string_pretty(self)?;
+        let mut prefs = self.clone();
+        prefs.schema_version = 2;
+        let s = serde_json::to_string_pretty(&prefs)?;
         write_atomic(&path, s.as_bytes())
     }
 
@@ -300,6 +319,8 @@ impl Prefs {
                     self.download_dir = path.to_string();
                 }
             }
+            "vertical_tabs" => self.vertical_tabs = value.as_bool().unwrap_or(self.vertical_tabs),
+            "follow_system" => self.follow_system = value.as_bool().unwrap_or(self.follow_system),
             "extensions_enabled" => {
                 self.extensions_enabled = value.as_bool().unwrap_or(self.extensions_enabled)
             }
