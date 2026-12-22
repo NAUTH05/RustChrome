@@ -147,7 +147,7 @@ Final local results:
 | --- | --- |
 | `cargo fmt --all -- --check` | passed |
 | `cargo clippy -p rc-core -p rustchrome-win --all-targets -- -D warnings` | passed |
-| `rc-core` tests | 75 passed |
+| `rc-core` tests | 76 passed |
 | Windows unit tests | 19 passed |
 | Session/startup/pin E2E | all passed |
 | Browser/tab/lifecycle/security E2E | all passed |
@@ -185,7 +185,7 @@ claiming a universal improvement.
 - File version: `0.2.5.0`
 - Size: 1,949,696 bytes
 - SHA-256:
-  `A6E95513DB101A2E54194782A245FAC6468A6DC3265D1FC9959EB75213A6BF4F`
+  `B0EF4CD07ED5C3074E13D792D4D0CB395C0CF004A97429BDF5E80755E8D58BBA`
 
 ## Commits
 

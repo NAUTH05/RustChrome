@@ -354,6 +354,7 @@ try {
     ],
   });
   await send({ cmd: "setpref", key: "startup_mode", value: "specific_page" });
+  await sleep(300);
   await close();
   await launch();
   const specific = await until("specific startup page", async () => {
@@ -371,6 +372,7 @@ try {
     value: [`${site}?startup=0`, `${site}?startup=1`],
   });
   await send({ cmd: "setpref", key: "startup_mode", value: "multiple_pages" });
+  await sleep(300);
   await close();
   await launch();
   const multiple = await until("multiple startup pages", async () => {
@@ -387,6 +389,7 @@ try {
   console.log(`${multiple.length === 2 ? "ok  " : "FAIL"} Multiple startup pages create metadata lazily with one active controller`);
   await send({ cmd: "setpref", key: "startup_mode", value: "continue" });
   await send({ cmd: "activate", id: multiple[1].id });
+  await sleep(300);
   await close();
   await launch();
   const continued = await until("continued startup session", async () => {
@@ -407,6 +410,7 @@ try {
     const active = state?.tabs?.find((tab) => tab.active);
     return active && active.url === "" ? active : false;
   });
+  await sleep(800);
   await close();
   await launch();
   const blankRestored = await until("active blank tab restored", async () => {

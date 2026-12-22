@@ -443,39 +443,59 @@ pub fn resolve_startup_plan(
 ) -> StartupPlan {
     let previous_records = previous.record_tabs();
     let restore_previous = (crash_restore && crashed(previous)) || mode == StartupMode::Continue;
+    if restore_previous {
+        let active = previous
+            .active
+            .min(previous_records.len().saturating_sub(1));
+        let active_is_pinned = previous_records.get(active).is_some_and(|tab| tab.pinned);
+        let mut active_after_sort = if active_is_pinned {
+            previous_records[..active]
+                .iter()
+                .filter(|tab| tab.pinned)
+                .count()
+        } else {
+            previous_records.iter().filter(|tab| tab.pinned).count()
+                + previous_records[..active]
+                    .iter()
+                    .filter(|tab| !tab.pinned)
+                    .count()
+        };
+        let mut records = previous_records;
+        records.sort_by_key(|tab| !tab.pinned);
+        records.truncate(MAX_STARTUP_TABS);
+        active_after_sort = active_after_sort.min(records.len().saturating_sub(1));
+        return StartupPlan {
+            tabs: records,
+            active: active_after_sort,
+        };
+    }
     let pinned: Vec<SessionTab> = previous_records
         .iter()
         .filter(|tab| tab.pinned)
         .cloned()
         .collect();
-    let mut tabs = if restore_previous {
-        previous_records.clone()
-    } else {
-        pinned
-    };
-    if !restore_previous {
-        match mode {
-            StartupMode::SpecificPage => {
-                if let Some(url) = normalize_startup_urls(configured).into_iter().next() {
-                    tabs.push(SessionTab {
+    let mut tabs = pinned;
+    match mode {
+        StartupMode::SpecificPage => {
+            if let Some(url) = normalize_startup_urls(configured).into_iter().next() {
+                tabs.push(SessionTab {
+                    url,
+                    ..SessionTab::default()
+                });
+            }
+        }
+        StartupMode::MultiplePages => {
+            tabs.extend(
+                normalize_startup_urls(configured)
+                    .into_iter()
+                    .map(|url| SessionTab {
                         url,
                         ..SessionTab::default()
-                    });
-                }
-            }
-            StartupMode::MultiplePages => {
-                tabs.extend(
-                    normalize_startup_urls(configured)
-                        .into_iter()
-                        .map(|url| SessionTab {
-                            url,
-                            ..SessionTab::default()
-                        }),
-                );
-            }
-            StartupMode::NewTab => tabs.push(SessionTab::default()),
-            StartupMode::Continue => {}
+                    }),
+            );
         }
+        StartupMode::NewTab => tabs.push(SessionTab::default()),
+        StartupMode::Continue => {}
     }
 
     let mut deduplicated = Vec::new();
@@ -491,17 +511,7 @@ pub fn resolve_startup_plan(
         }
     }
     deduplicated.sort_by_key(|tab| !tab.pinned);
-    let active_url = previous
-        .record_tabs()
-        .get(previous.active)
-        .map(|tab| tab.url.clone());
-    let active = if restore_previous {
-        active_url
-            .and_then(|url| deduplicated.iter().position(|tab| tab.url == url))
-            .unwrap_or(0)
-    } else {
-        deduplicated.iter().position(|tab| !tab.pinned).unwrap_or(0)
-    };
+    let active = deduplicated.iter().position(|tab| !tab.pinned).unwrap_or(0);
     StartupPlan {
         tabs: deduplicated,
         active,
@@ -1237,6 +1247,33 @@ mod tests {
         assert_eq!(configured.tabs.len(), 2);
         assert!(configured.tabs[0].pinned);
         assert_eq!(configured.tabs[1].url, "https://two.test/");
+    }
+
+    #[test]
+    fn restore_preserves_duplicate_and_blank_tab_records() {
+        let previous = SessionState {
+            version: 2,
+            tab_records: vec![
+                SessionTab {
+                    url: "https://same.test/".into(),
+                    ..SessionTab::default()
+                },
+                SessionTab::default(),
+                SessionTab {
+                    url: "https://same.test/".into(),
+                    ..SessionTab::default()
+                },
+                SessionTab::default(),
+            ],
+            active: 3,
+            dirty: true,
+            ..SessionState::default()
+        };
+        let plan = resolve_startup_plan(&previous, StartupMode::Continue, &[], false);
+        assert_eq!(plan.tabs.len(), 4);
+        assert_eq!(plan.active, 3);
+        assert!(plan.tabs[1].url.is_empty());
+        assert!(plan.tabs[3].url.is_empty());
     }
 
     #[test]
