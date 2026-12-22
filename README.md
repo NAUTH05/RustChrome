@@ -42,14 +42,14 @@ yours: pages render with the platform engine, everything else is written here in
 | | |
 |---|---|
 | **Chrome‑grade muscle memory** | Tab strip with rounded active tabs, "+" where you expect it, pill omnibox, star, profile bubble, ⋮ menu. |
-| **Real tabs** | Per‑tab zoom, per‑tab titles, `target="_blank"` opens a tab, reopen closed tabs. |
-| **Bookmarks that stay put** | Star or Ctrl+D, a bar under the address bar, and a clean `about:rustchrome-bookmarks` page. |
+| **Real tabs** | Pin, mute, duplicate, context actions, per-tab zoom, startup pages and lazy restore. |
+| **Bookmarks that stay put** | Responsive overflow, nested folders, edit/move/import/export, favicons and migration backup. |
 | **Instant zoom** | Ctrl +/−/0 scales the page *and* the interface, remembers it per tab, and restores it next launch. |
 | **Find in page** | Ctrl+F, live highlighting, Esc to dismiss. |
 | **Themes** | Light, Dark, Graphite, Sepia, Midnight and Nord — a shared palette on both engines, remembered between sessions. |
 | **Search choices** | Built-in engines (DuckDuckGo, Google, Bing, Brave, Startpage, GronnFalk) plus custom engines. |
-| **Downloads** | Straight to `~/Downloads`, no dialog maze. |
-| **Userscripts** | Drop a `.js` in `~/.local/share/rustchrome/extensions` or install from a URL. |
+| **Downloads** | Configurable folder, pause/resume/cancel, speed/ETA/search/open/reveal and history. |
+| **Extensions** | Opt-in WebView2 Manifest V3 lifecycle plus separately consented userscripts. |
 
 ---
 

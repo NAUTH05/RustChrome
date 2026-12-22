@@ -35,6 +35,11 @@ reported and the code is fixed.
 | Popup calls and window ownership | about:blank popup, delayed navigation, opener/postMessage, named reuse, redirect/nested popup and rapid close | Windows |
 | Permission synchronization | Ask/once/Always/Block/Reset, restart persistence and Standard/Private isolation | Windows |
 | WebRTC | fake devices, local ICE, connected peers, live remote audio/video, data channel, media Stop and policy profiles | Windows |
+| Bookmarks | 80-item overflow, folders, migration backup, resize/DPI, keyboard, favicon cache and management | Windows |
+| Startup/pins | four startup modes, active restore, lazy controllers, Standard pin restore and Private pin exclusion | Windows |
+| Tab controls | context menu, duplicate, pinned close protection, mute isolation and custom shortcuts | Windows |
+| MV3 extensions | unpacked install, MV3 content/service worker/storage/options, enable/remove and UI-profile isolation | Windows |
+| Downloads | custom folder, pause/resume/cancel, speed/ETA/reason, search/open/reveal and restart history | Windows |
 
 ## Measurements
 
@@ -86,6 +91,12 @@ Read those honestly:
   user accounts and real calling infrastructure.
 * **No public TURN verification.** Local ICE proves normal peer APIs and live
   media tracks, not enterprise firewall traversal or a particular TURN service.
+* **No authenticated extension/service matrix.** The MV3 fixture verifies the
+  supported WebView2 extension surface, not BiliTranslate or Web Store packages.
+* **No native extension action-popup API.** RustChrome can pin an exact
+  options/action page launcher, but does not claim popup-event compatibility.
+* **No automatic tab suspension.** Safe unsaved-document detection and supported
+  background lifecycle control are not reliable enough to suspend pages.
 * **No GPU paths.** CI runs software rendering, so hardware compositing,
   hardware video decode and GPU WebGL behaviour are untested.
 

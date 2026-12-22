@@ -64,13 +64,12 @@ engine reports a completed navigation. A watchdog fails the run after 60s.
 
 ## What it does
 
-Tabs (new, close, reopen, Ctrl+Tab cycling), omnibox that normalises input the
-same way the Linux build does, back/forward/reload/stop, per-tab zoom, find in
-page with match counts, bookmarks with a bar, downloads with progress and a
-"Show" action, light/dark themes, force-dark pages, settings, userscripts,
-new-identity, and a clean shutdown that, in a Private Session, clears browsing
-data before exiting. Popups, permission decisions and WebRTC call APIs are also
-handled by the shell rather than delegated to independent browser windows.
+Tabs support close, reopen, duplicate, pin, mute, context actions and Ctrl+Tab
+cycling. Startup pages, lazy pinned restore, nested bookmarks with responsive
+overflow, customizable new-tab shortcuts/favorites, downloads with
+pause/resume/search/open controls, categorized settings, userscripts and opt-in
+MV3 extensions are part of the Windows shell. Popups, permissions and WebRTC call
+APIs remain native WebView2 shell behavior.
 
 ## Where your data lives
 
@@ -78,9 +77,45 @@ handled by the shell rather than delegated to independent browser windows.
 |---|---|
 | `%LOCALAPPDATA%\RustChrome\prefs.json` | settings |
 | `%LOCALAPPDATA%\RustChrome\bookmarks.json` | bookmarks |
+| `%LOCALAPPDATA%\RustChrome\session.json` | Standard pinned/startup metadata; never Private browsing history |
+| `%LOCALAPPDATA%\RustChrome\downloads.json` | completed/interrupted download history |
+| `%LOCALAPPDATA%\RustChrome\extensions.json` | managed unpacked MV3 extension metadata |
 | `%LOCALAPPDATA%\RustChrome\userscripts\` | discovered `.js` files; disabled until approved for explicit domains |
 | `%LOCALAPPDATA%\RustChrome\UserData\` | WebView2 user-data folder containing the isolated Standard and InPrivate profiles |
-| `%USERPROFILE%\Downloads` | downloads |
+| configured folder or `%USERPROFILE%\Downloads` | downloads |
+
+## Daily browser controls
+
+The bookmark bar measures the available CSS width, then exposes every hidden
+top-level item in a scrollable overflow menu. Folders, resize/DPI recalculation,
+keyboard navigation, Escape and ID-based edit/delete/move/open commands share a
+versioned tree. The legacy flat array is backed up to `bookmarks.json.bak` before
+migration.
+
+Settings → On startup controls the default page, Continue, specific page and
+multiple-page modes. Standard pins restore lazily before the normal startup tab;
+Private pins and browsing history never persist. Tab context actions target stable
+IDs and protect pinned tabs during bulk close. Per-tab mute uses WebView2 native
+state and remains isolated from other controllers.
+
+The generated new-tab page is local-first: user shortcuts, favorite bookmarks,
+light/dark layout and an optional local PNG/JPEG/WebP background. It performs no
+startup network request.
+
+## Extensions
+
+Native Chromium extensions are **off by default** to preserve the lightweight
+startup path. Enable them in Settings → Extensions and restart before installing
+an unpacked Manifest V3 directory. The privileged UI then uses the
+`RustChromeUI` profile, while extensions install only into the Standard content
+profile. Private Session cannot install or inherit persistent extension state.
+
+Verified extension behavior is install, list, enable, disable, remove, content
+scripts, service workers, storage, options pages and pinned exact-page launchers.
+WebView2 exposes no host API for invoking a browser-action popup, so RustChrome
+opens an allowed options/action page in a tab rather than claiming native popup
+compatibility. CRX/Web Store installation and BiliTranslate-specific compatibility
+are not verified.
 
 ## Privacy model on Windows
 

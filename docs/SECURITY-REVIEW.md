@@ -60,6 +60,27 @@ tabs and recently closed URLs are not persisted.
 | Userscripts executed automatically over all pages; Linux accepted non-HTTPS downloads. | Fixed: consent, domain policy, legacy default-off, HTTPS-only redirects |
 | Imported bookmarks could carry non-HTTP schemes on Windows. | Fixed: shared absolute HTTP(S) validation across import/render/load |
 
+## Daily usability extension review
+
+- Bookmark titles, URLs and imported folder metadata are rendered with text
+  nodes or escaping. The shared absolute HTTP(S) bookmark policy remains.
+- Bookmark and session migrations back up the previous JSON before replacing
+  the schema. Unexpected future versions are not silently rewritten.
+- Native extensions are opt-in and managed only in the Standard content profile.
+  When enabled, the privileged chrome uses a separate `RustChromeUI` profile.
+- Unpacked extension directories reject MV2, symlinks, escaping/absolute
+  manifest paths, excessive size/file count and missing referenced files.
+- Only exact options/action URLs for enabled installed extension IDs pass the
+  navigation gate. Prefix or substring extension IDs are rejected.
+- Download destinations remain inside one configured absolute directory and
+  retain filename sanitization/collision protection.
+- Extension content scripts and ordinary pages cannot receive or invoke the
+  privileged host-message bridge.
+
+Known extension limitation: public WebView2 profile APIs support extension
+lifecycle, but not a host browser-action popup event. RustChrome exposes a pinned
+exact page launcher and does not claim BiliTranslate compatibility.
+
 ## Known weaknesses, stated plainly
 
 * **No process sandbox of our own.** We rely entirely on the engine's sandbox.

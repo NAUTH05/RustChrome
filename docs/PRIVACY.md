@@ -29,6 +29,8 @@ test harness that measures what a page can see.
 | Cache | memory only | Private Session: isolated profile cache, cleared on exit |
 | Tracking behaviour | ITP; no per-request counts available | Microsoft's tracking-prevention list; no counts available |
 | New identity | clears only the active session, closes every tab, **rotates the canvas seed** | same |
+| Native extensions | not available; userscripts are separately consented | opt-in; MV3 only in Standard content profile, with a separate privileged UI profile |
+| Automatic tab suspension | none | none; uncertain activity or unsaved state never triggers forced suspension |
 
 ### Deliberate design decisions
 
@@ -53,6 +55,13 @@ test harness that measures what a page can see.
 * **The media activity UI reports only booleans.** It records whether audio,
   video or screen tracks are live for a tab. It does not store device names,
   tracks, call identifiers, URLs, cookies or media payloads.
+* **Extensions are explicit trust.** They are disabled by default. Enabling them
+  requires a restart, and third-party code is installed only into the Standard
+  content profile; the privileged browser UI has a separate profile. Existing
+  userscripts remain independently consented and domain-scoped.
+* **Favicon caching is local.** WebView2 favicon bytes are cached under the
+  browser UI directory. Bookmark metadata rejects remote favicon URLs so
+  rendering the bookmark bar does not add third-party requests.
 * **No certificate-validation bypass anywhere.** There is no
   `server-certificate-error-detected` handler that accepts, and no `--ignore-*`
   flag.
