@@ -153,6 +153,9 @@ jobs:
       - name: Browser navigation, tab, lifecycle and security regression test
         run: node scripts/windows_browser_e2e.mjs target\release\rustchrome.exe
 
+      - name: Bookmark overflow, migration and management regression test
+        run: node scripts/windows_bookmarks_e2e.mjs target\release\rustchrome.exe
+
       - name: Popup, permission, media and WebRTC compatibility regression test
         run: node scripts/windows_call_e2e.mjs target\release\rustchrome.exe
 

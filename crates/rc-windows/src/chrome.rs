@@ -74,6 +74,14 @@ pub struct Msg {
     pub origin: Option<String>,
     #[serde(default)]
     pub index: Option<usize>,
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub position: Option<usize>,
 }
 
 impl Msg {

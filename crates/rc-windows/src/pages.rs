@@ -4,7 +4,7 @@
 //! (src/main.rs) including its dark-mode colour substitutions, so the two
 //! builds open on the same page.
 
-use rc_core::store::Bookmark;
+use rc_core::store::{BookmarkNode, BookmarkStore};
 use rc_core::{search_template, SEARCH_ENGINES};
 use std::path::PathBuf;
 
@@ -132,21 +132,10 @@ document.querySelector("[data-action=retry]").onclick = () => location.replace({
     )
 }
 
-/// Mirrors the GTK shell's `bookmarks_html` page.
-pub fn bookmarks_html(items: &[Bookmark]) -> String {
+pub fn bookmarks_tree_html(store: &BookmarkStore) -> String {
     let mut rows = String::new();
-    for b in items {
-        let url = esc(&b.url);
-        let title = esc(&b.title);
-        if rc_core::features::safe_bookmark_url(&b.url).is_some() {
-            rows.push_str(&format!(
-                "<tr><td><a href=\"{url}\">{title}</a></td><td class=u>{url}</td></tr>"
-            ));
-        } else {
-            rows.push_str(&format!("<tr><td>{title}</td><td class=u>{url}</td></tr>"));
-        }
-    }
-    if items.is_empty() {
+    append_bookmark_rows(&mut rows, &store.roots, 0);
+    if store.roots.is_empty() {
         rows.push_str(
             "<tr><td colspan=2 class=empty>No bookmarks yet &mdash; hit the star in the toolbar.</td></tr>",
         );
@@ -157,10 +146,35 @@ body{{font-family:system-ui,sans-serif;margin:40px;max-width:880px;background:#f
 h1{{font-weight:400;font-size:24px;margin:0 0 20px}}table{{border-collapse:collapse;width:100%;font-size:14px}}
 td,th{{text-align:left;padding:10px 8px;border-bottom:1px solid #e8eaed}}
 a{{color:#1a73e8;text-decoration:none}}a:hover{{text-decoration:underline}}
-.u{{color:#5f6368;font-size:12px;font-family:monospace}}.empty{{color:#80868b}}
+.u{{color:#5f6368;font-size:12px;font-family:monospace}}.empty,.folder{{color:#80868b}}
 </style></head><body><h1>Bookmarks</h1>
 <table><tr><th>Name</th><th>URL</th></tr>{rows}</table></body></html>"#
     )
+}
+
+fn append_bookmark_rows(output: &mut String, nodes: &[BookmarkNode], depth: usize) {
+    for node in nodes {
+        let padding = depth * 18;
+        let title = esc(&node.title);
+        if let Some(url) = node.url.as_deref() {
+            if rc_core::features::safe_bookmark_url(url).is_some() {
+                output.push_str(&format!(
+                    "<tr><td style=\"padding-left:{}px\"><a href=\"{}\">{}</a></td><td class=u>{}</td></tr>",
+                    8 + padding,
+                    esc(url),
+                    title,
+                    esc(url)
+                ));
+            }
+        } else {
+            output.push_str(&format!(
+                "<tr><td class=folder style=\"padding-left:{}px\">&#x1F4C1; {}</td><td></td></tr>",
+                8 + padding,
+                title
+            ));
+            append_bookmark_rows(output, &node.children, depth + 1);
+        }
+    }
 }
 
 /// Mirrors the GTK shell's `extensions_html` page.

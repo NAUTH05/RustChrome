@@ -15,18 +15,18 @@ use std::time::{Duration, Instant};
 use rc_core::dashboard::{Dashboard, Row};
 use rc_core::features::{self, PermissionAction, SessionState};
 use rc_core::privacy::SessionSeed;
-use rc_core::store::{self, Bookmark, Prefs};
+use rc_core::store::{self, BookmarkStore, Prefs};
 use serde_json::{json, Value};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, ClearBrowsingDataCompletedHandler,
     DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
-    ExecuteScriptCompletedHandler, FrameCreatedEventHandler, FramePermissionRequestedEventHandler,
-    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
-    NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    ScreenCaptureStartingEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
-    WindowCloseRequestedEventHandler,
+    ExecuteScriptCompletedHandler, FaviconChangedEventHandler, FrameCreatedEventHandler,
+    FramePermissionRequestedEventHandler, GetFaviconCompletedHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
+    PermissionRequestedEventHandler, ProcessFailedEventHandler, ScreenCaptureStartingEventHandler,
+    SourceChangedEventHandler, WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -218,7 +218,7 @@ pub struct App {
     pub dl_ops: Vec<(u64, ICoreWebView2DownloadOperation)>,
     /// One-shot message shown as a toast in the UI.
     pub notice: Option<String>,
-    pub bookmarks: Vec<Bookmark>,
+    pub bookmarks: BookmarkStore,
     pub downloads: Vec<downloads::Item>,
     pub next_dl: u64,
     pub find_open: bool,
@@ -281,7 +281,7 @@ impl App {
             privacy_rules: features::load_privacy_rules(),
             dl_ops: Vec::new(),
             notice: None,
-            bookmarks: store::load_bookmarks(),
+            bookmarks: store::load_bookmark_store(),
             downloads: Vec::new(),
             next_dl: 1,
             find_open: false,
@@ -818,6 +818,15 @@ impl App {
             }));
             let mut t = 0i64;
             let _ = wv.add_SourceChanged(&h, &mut t);
+
+            if let Ok(wv15) = wv.cast::<ICoreWebView2_15>() {
+                let h = FaviconChangedEventHandler::create(Box::new(move |_sender, _args| {
+                    with_app(move |app| app.cache_bookmark_favicon(id));
+                    Ok(())
+                }));
+                let mut token = 0;
+                let _ = wv15.add_FaviconChanged(&h, &mut token);
+            }
 
             // -- history (back/forward buttons)
             let h = HistoryChangedEventHandler::create(Box::new(move |_s, _a| {
@@ -1624,7 +1633,7 @@ impl App {
             return;
         };
         let html = match which {
-            "bookmarks" => pages::bookmarks_html(&self.bookmarks),
+            "bookmarks" => pages::bookmarks_tree_html(&self.bookmarks),
             "extensions" => pages::extensions_html(
                 &store::userscript_files(),
                 &store::userscript_dir().to_string_lossy(),
@@ -2261,13 +2270,142 @@ impl App {
         } else {
             t.title.clone()
         };
-        if let Some(pos) = self.bookmarks.iter().position(|b| b.url == url) {
-            self.bookmarks.remove(pos);
+        if self.bookmarks.remove_url(&url) {
+            let _ = store::save_bookmark_store(&self.bookmarks);
         } else {
-            self.bookmarks.push(Bookmark { title, url });
+            let _ = self.bookmarks.add_bookmark(None, title, url);
+            let _ = store::save_bookmark_store(&self.bookmarks);
         }
-        let _ = store::save_bookmarks(&self.bookmarks);
         self.push_state();
+    }
+
+    fn save_bookmark_change(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                if let Err(error) = store::save_bookmark_store(&self.bookmarks) {
+                    self.notice = Some(format!("Save bookmark failed: {error}"));
+                }
+            }
+            Err(error) => self.notice = Some(error),
+        }
+        self.push_state();
+    }
+
+    fn cache_bookmark_favicon(&self, tab_id: u64) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
+            return;
+        };
+        let url = tab.url.clone();
+        if url.is_empty() || !self.bookmarks.contains_url(&url) {
+            return;
+        }
+        let Some(webview) = tab.webview.clone() else {
+            return;
+        };
+        let Ok(webview) = webview.cast::<ICoreWebView2_15>() else {
+            return;
+        };
+        let favicon_url = url.clone();
+        let handler = GetFaviconCompletedHandler::create(Box::new(move |hr, stream| {
+            if !hr.is_ok() {
+                return Ok(());
+            }
+            let Some(stream) = stream else {
+                return Ok(());
+            };
+            let mut bytes = Vec::new();
+            loop {
+                let mut chunk = [0u8; 8192];
+                let mut read = 0u32;
+                unsafe {
+                    let _ = stream.Read(
+                        chunk.as_mut_ptr().cast(),
+                        chunk.len() as u32,
+                        Some(&mut read),
+                    );
+                }
+                if read == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&chunk[..read as usize]);
+                if bytes.len() > 128 * 1024 {
+                    bytes.clear();
+                    break;
+                }
+            }
+            if !bytes.is_empty() {
+                with_app(move |app| app.on_bookmark_favicon(favicon_url, bytes));
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = webview.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG, &handler);
+        }
+    }
+
+    fn on_bookmark_favicon(&mut self, url: String, bytes: Vec<u8>) {
+        use std::hash::{Hash, Hasher};
+
+        let ids = self.bookmarks.ids_for_url(&url);
+        if ids.is_empty() {
+            return;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        url.hash(&mut hasher);
+        let name = format!("{:016x}.png", hasher.finish());
+        let directory = rc_core::data_dir().join("ui").join("favicons");
+        if std::fs::create_dir_all(&directory).is_err()
+            || std::fs::write(directory.join(&name), &bytes).is_err()
+        {
+            return;
+        }
+        let favicon = Some(format!(
+            "{}favicons/{name}",
+            chrome::VIRTUAL_URL.trim_end_matches("chrome.html")
+        ));
+        for id in ids {
+            let _ = self.bookmarks.set_favicon(&id, favicon.clone());
+        }
+        if let Err(error) = store::save_bookmark_store(&self.bookmarks) {
+            self.notice = Some(format!("Save bookmark favicon failed: {error}"));
+        }
+        self.push_state();
+    }
+
+    fn create_bookmark(
+        &mut self,
+        parent: Option<&str>,
+        title: String,
+        url: String,
+    ) -> Result<(), String> {
+        if features::safe_bookmark_url(&url).is_none() {
+            return Err("Bookmarks require an absolute HTTP(S) URL".into());
+        }
+        self.bookmarks
+            .add_bookmark(parent, title.trim().to_string(), url)
+            .map(|_| ())
+    }
+
+    fn create_bookmark_folder(
+        &mut self,
+        parent: Option<&str>,
+        title: String,
+    ) -> Result<(), String> {
+        if title.trim().is_empty() {
+            return Err("Folder name cannot be empty".into());
+        }
+        self.bookmarks
+            .add_folder(parent, title.trim().to_string())
+            .map(|_| ())
+    }
+
+    fn move_bookmark(
+        &mut self,
+        target: &str,
+        parent: Option<&str>,
+        position: usize,
+    ) -> Result<(), String> {
+        self.bookmarks.move_node(target, parent, position)
     }
 
     // -------------------------------------------------------------- downloads
@@ -2454,10 +2592,10 @@ impl App {
                 }
             },
         };
-        match features::parse_bookmarks_file(&source) {
+        match features::parse_bookmarks_file_store(&source) {
             Ok(items) => {
-                let (added, skipped) = features::merge_bookmarks(&mut self.bookmarks, items);
-                let _ = store::save_bookmarks(&self.bookmarks);
+                let (added, skipped) = self.bookmarks.merge(items);
+                let _ = store::save_bookmark_store(&self.bookmarks);
                 self.notice = Some(format!(
                     "Imported {added} bookmark(s), skipped {skipped} duplicate(s) from {}",
                     source
@@ -2473,12 +2611,12 @@ impl App {
 
     fn export_bookmarks(&mut self) {
         let dest = downloads::downloads_dir().join("rustchrome-bookmarks.html");
-        let html = features::export_netscape(&self.bookmarks);
+        let html = features::export_netscape_store(&self.bookmarks);
         match std::fs::write(&dest, html) {
             Ok(()) => {
                 self.notice = Some(format!(
                     "Exported {} bookmark(s) to {}",
-                    self.bookmarks.len(),
+                    self.bookmarks.bookmark_count(),
                     dest.display()
                 ));
                 downloads::reveal(&dest.to_string_lossy());
@@ -2687,16 +2825,16 @@ impl App {
             _ => String::new(),
         };
 
-        let marked = self
-            .bookmarks
-            .iter()
-            .any(|b| !url.is_empty() && b.url == url);
+        let marked = !url.is_empty() && self.bookmarks.contains_url(&url);
 
         let bms: Vec<Value> = self
             .bookmarks
-            .iter()
+            .flatten()
+            .into_iter()
             .map(|b| json!({ "title": b.title, "url": b.url }))
             .collect();
+        let bookmark_tree =
+            serde_json::to_value(&self.bookmarks.roots).unwrap_or_else(|_| json!([]));
 
         let downloads: Vec<Value> = self
             .downloads
@@ -2800,6 +2938,7 @@ impl App {
             "loading": loading,
             "bookmarked": marked,
             "bookmarks": bms,
+            "bookmark_tree": bookmark_tree,
             "downloads": downloads,
             "engines": engines,
             "themes": rc_core::themes::THEMES
@@ -2968,6 +3107,61 @@ impl App {
             }
             "importbookmarks" => self.import_bookmarks(msg.path_or_text()),
             "exportbookmarks" => self.export_bookmarks(),
+            "bookmarkcreate" => {
+                let parent = msg.parent.clone();
+                let result = self.create_bookmark(
+                    parent.as_deref(),
+                    msg.text.unwrap_or_default(),
+                    msg.url.unwrap_or_default(),
+                );
+                self.save_bookmark_change(result);
+            }
+            "bookmarkfolder" => {
+                let parent = msg.parent.clone();
+                let result =
+                    self.create_bookmark_folder(parent.as_deref(), msg.text.unwrap_or_default());
+                self.save_bookmark_change(result);
+            }
+            "bookmarkrename" => {
+                let target = msg.target.unwrap_or_default();
+                let result = if self.bookmarks.rename(&target, msg.text.unwrap_or_default()) {
+                    Ok(())
+                } else {
+                    Err("Bookmark was not found".into())
+                };
+                self.save_bookmark_change(result);
+            }
+            "bookmarkedit" => {
+                let target = msg.target.unwrap_or_default();
+                let url = msg.url.unwrap_or_default();
+                let result = if features::safe_bookmark_url(&url).is_none() {
+                    Err("Bookmarks require an absolute HTTP(S) URL".into())
+                } else if self
+                    .bookmarks
+                    .edit_url(&target, msg.text.unwrap_or_default(), url)
+                {
+                    Ok(())
+                } else {
+                    Err("Bookmark was not found or is a folder".into())
+                };
+                self.save_bookmark_change(result);
+            }
+            "bookmarkdelete" => {
+                let target = msg.target.unwrap_or_default();
+                let result = if self.bookmarks.remove(&target).is_some() {
+                    Ok(())
+                } else {
+                    Err("Bookmark was not found".into())
+                };
+                self.save_bookmark_change(result);
+            }
+            "bookmarkmove" => {
+                let target = msg.target.unwrap_or_default();
+                let parent = msg.parent.clone();
+                let result =
+                    self.move_bookmark(&target, parent.as_deref(), msg.position.unwrap_or(0));
+                self.save_bookmark_change(result);
+            }
             "addengine" => {
                 let label = msg.label.unwrap_or_default();
                 let template = msg.template.unwrap_or_default();
@@ -3287,7 +3481,7 @@ impl App {
             self.session.dirty = false;
             let _ = self.session.save();
         }
-        self.bookmarks = store::load_bookmarks();
+        self.bookmarks = store::load_bookmark_store();
         self.downloads.clear();
         self.find_open = false;
         self.new_tab(None, true);

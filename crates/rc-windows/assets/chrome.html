@@ -130,14 +130,29 @@
   @keyframes pulse { 0%,100% { opacity: .25 } 50% { opacity: 1 } }
 
   /* bookmarks bar */
-  #bookmarks { display: flex; align-items: center; padding: 0 6px 4px; background: var(--toolbar); }
+  #bookmarks { display: flex; align-items: center; min-width: 0; padding: 0 6px 4px; background: var(--toolbar); }
+  #bookmark-items { display: flex; align-items: center; min-width: 0; flex: 1; overflow: hidden; }
   #bookmarks.hidden, #findbar.hidden, .hidden { display: none !important; }
   .bm {
-    display: flex; align-items: center; gap: 6px; max-width: 200px;
+    display: flex; align-items: center; gap: 6px; max-width: 200px; flex: 0 0 auto;
     padding: 4px 8px; border-radius: 4px; color: var(--bm-fg); font-size: 12px;
   }
   .bm:hover { background: var(--bm-hover); }
   .bm span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bm-folder { font-weight: 600; }
+  #bookmark-overflow { flex: 0 0 auto; min-width: 30px; height: 28px; border-radius: 999px; }
+  #bookmark-overflow:hover { background: var(--bm-hover); }
+  #panel-bookmarks, #panel-bookmark-context {
+    position: fixed; z-index: 30; min-width: 220px; max-width: min(420px, 92vw);
+    max-height: min(520px, calc(100vh - 86px)); overflow: auto;
+  }
+  #panel-bookmark-context .danger { color: #b3261e; }
+  .bookmark-tree-row {
+    display: flex; align-items: center; gap: 8px; min-height: 34px;
+    padding: 5px 12px; border-top: 1px solid var(--sep);
+  }
+  .bookmark-tree-row.drag-over { outline: 2px dashed var(--accent); outline-offset: -2px; }
+  .bookmark-tree-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* find bar */
   #findbar {
@@ -253,7 +268,7 @@
     </button>
   </div>
 
-  <div id="bookmarks"></div>
+  <div id="bookmarks"><div id="bookmark-items"></div><button id="bookmark-overflow" class="hidden" title="More bookmarks" aria-label="More bookmarks">»</button></div>
 
   <div id="findbar" class="hidden">
     <input id="findinput" placeholder="Find in page" aria-label="Find in page">
@@ -267,6 +282,9 @@
 </div>
 
 <div id="scrim"></div>
+
+<div id="panel-bookmarks" class="panel hidden" aria-label="Bookmarks menu"></div>
+<div id="panel-bookmark-context" class="panel hidden" aria-label="Bookmark actions"></div>
 
 <div id="panel-site" class="panel hidden">
   <div class="panel-head"><span>Site information</span><button class="fb" data-close="panel-site">✕</button></div>
@@ -357,6 +375,20 @@
            style="flex:1;min-width:0;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
     <button class="link" id="bm-import">Import</button>
   </div>
+  <div class="row">
+    <select id="bm-parent" aria-label="Bookmark parent folder"><option value="">Bookmarks root</option></select>
+    <input id="bm-name" placeholder="Name" aria-label="Bookmark name"
+           style="min-width:110px;flex:1;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+    <input id="bm-url" placeholder="https://example.com/" aria-label="Bookmark URL"
+           style="min-width:150px;flex:2;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+    <button class="link" id="bm-add">Add</button>
+    <button class="link" id="bm-add-folder">Folder</button>
+  </div>
+  <div class="row">
+    <input id="bm-search" placeholder="Search bookmarks" aria-label="Search bookmarks"
+           style="flex:1;min-width:0;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+  </div>
+  <div id="bookmark-manager"></div>
 
   <div class="row">
     <div><div class="label">Site rules</div><div class="hint">Everything is denied unless a rule allows it for that host</div></div>
@@ -432,9 +464,272 @@
   let lastPermissionPrompt = 0;
   let menuOpen = false;
   let tsSel = 0;
+  let bookmarkLayoutPending = false;
+  let bookmarkMenuStack = [];
+  let bookmarkMenuSelection = 0;
+  let draggedBookmark = null;
+  let bookmarkSignature = "";
 
   const ICON_FOLDER =
     '<svg width="14" height="14" viewBox="0 0 16 16"><path d="M1.5 4.2A1.2 1.2 0 0 1 2.7 3h3.1l1.3 1.5h5.9a1.2 1.2 0 0 1 1.2 1.2v6.1a1.2 1.2 0 0 1-1.2 1.2H2.7a1.2 1.2 0 0 1-1.2-1.2z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>';
+
+  function bookmarkIsFolder(node) {
+    return node && !node.url;
+  }
+
+  function bookmarkIcon(node) {
+    if (node.favicon) {
+      const image = document.createElement("img");
+      image.width = 14;
+      image.height = 14;
+      image.alt = "";
+      image.src = node.favicon;
+      return image;
+    }
+    if (bookmarkIsFolder(node)) {
+      const holder = document.createElement("span");
+      holder.innerHTML = ICON_FOLDER;
+      return holder;
+    }
+    const letter = document.createElement("span");
+    letter.textContent = (node.title || node.url || "?").slice(0, 1).toUpperCase();
+    letter.style.cssText = "width:14px;height:14px;border-radius:3px;background:var(--accent);color:#fff;display:grid;place-items:center;font-size:9px;font-weight:700";
+    return letter;
+  }
+
+  function positionBookmarkPanel(panel, anchor) {
+    const rect = anchor.getBoundingClientRect();
+    const width = Math.min(420, Math.max(220, panel.offsetWidth || 260));
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    panel.style.left = left + "px";
+    panel.style.top = Math.min(rect.bottom + 4, window.innerHeight - 60) + "px";
+  }
+
+  function renderBookmarkMenu(nodes, anchor, stack = []) {
+    bookmarkMenuStack = stack;
+    bookmarkMenuSelection = 0;
+    const panel = $("panel-bookmarks");
+    panel.textContent = "";
+    if (bookmarkMenuStack.length) {
+      const back = document.createElement("button");
+      back.className = "item";
+      back.textContent = "← Back";
+      back.addEventListener("click", () => {
+        const previous = bookmarkMenuStack.slice();
+        const restored = previous.pop();
+        renderBookmarkMenu(restored.nodes, restored.anchor, previous);
+      });
+      panel.appendChild(back);
+    }
+    for (const node of nodes) {
+      const button = document.createElement("button");
+      button.className = "item";
+      const label = document.createElement("span");
+      label.textContent = node.title || node.url || "Bookmark";
+      button.append(bookmarkIcon(node), label);
+      if (bookmarkIsFolder(node)) {
+        const arrow = document.createElement("span");
+        arrow.className = "key";
+        arrow.textContent = "›";
+        button.appendChild(arrow);
+        button.addEventListener("click", () => {
+          renderBookmarkMenu(node.children || [], anchor, [
+            ...bookmarkMenuStack,
+            { nodes, anchor },
+          ]);
+        });
+      } else {
+        button.addEventListener("click", () => {
+          post({ cmd: "navigate", text: node.url });
+          closePanels();
+        });
+      }
+      button.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        openBookmarkContext(node, event.clientX, event.clientY);
+      });
+      panel.appendChild(button);
+    }
+    openPanel("panel-bookmarks");
+    positionBookmarkPanel(panel, anchor);
+    const first = panel.querySelector("button");
+    if (first) first.focus();
+  }
+
+  function openBookmarkContext(node, x, y) {
+    const panel = $("panel-bookmark-context");
+    panel.textContent = "";
+    const add = (label, action, danger = false) => {
+      const button = document.createElement("button");
+      button.className = "item" + (danger ? " danger" : "");
+      button.textContent = label;
+      button.addEventListener("click", () => {
+        action();
+        closePanels();
+      });
+      panel.appendChild(button);
+    };
+    if (node.url) add("Open", () => post({ cmd: "navigate", text: node.url }));
+    add("Rename…", () => {
+      const title = prompt("Bookmark name", node.title);
+      if (title !== null) post({ cmd: "bookmarkrename", target: node.id, text: title });
+    });
+    if (node.url) add("Edit address…", () => {
+      const url = prompt("Bookmark URL", node.url);
+      if (url !== null) post({ cmd: "bookmarkedit", target: node.id, text: node.title, url });
+    });
+    add("Delete", () => {
+      if (confirm(`Delete "${node.title}"?`)) post({ cmd: "bookmarkdelete", target: node.id });
+    }, true);
+    openPanel("panel-bookmark-context");
+    panel.style.left = Math.max(8, Math.min(x, window.innerWidth - 240)) + "px";
+    panel.style.top = Math.max(48, Math.min(y, window.innerHeight - 150)) + "px";
+  }
+
+  function bookmarkButton(node) {
+    const button = document.createElement("button");
+    button.className = "bm" + (bookmarkIsFolder(node) ? " bm-folder" : "");
+    button.title = node.url || node.title || "Folder";
+    button.dataset.id = node.id;
+    button.appendChild(bookmarkIcon(node));
+    const label = document.createElement("span");
+    label.textContent = node.title || node.url;
+    button.appendChild(label);
+    button.addEventListener("click", () => {
+      if (bookmarkIsFolder(node)) renderBookmarkMenu(node.children || [], button);
+      else post({ cmd: "navigate", text: node.url });
+    });
+    button.addEventListener("contextmenu", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openBookmarkContext(node, event.clientX, event.clientY);
+    });
+    return button;
+  }
+
+  function scheduleBookmarkLayout() {
+    if (bookmarkLayoutPending) return;
+    bookmarkLayoutPending = true;
+    requestAnimationFrame(() => {
+      bookmarkLayoutPending = false;
+      const bar = $("bookmarks");
+      const items = $("bookmark-items");
+      const overflow = $("bookmark-overflow");
+      if (bar.classList.contains("hidden")) return;
+      const buttons = [...items.querySelectorAll(":scope > .bm")];
+      buttons.forEach((button) => button.classList.remove("hidden"));
+      overflow.classList.add("hidden");
+      const available = Math.max(0, bar.clientWidth - 42);
+      let used = 0;
+      const hiddenNodes = [];
+      const roots = state?.bookmark_tree || [];
+      buttons.forEach((button, index) => {
+        const width = button.getBoundingClientRect().width;
+        if (used + width > available) {
+          button.classList.add("hidden");
+          if (roots[index]) hiddenNodes.push(roots[index]);
+        } else {
+          used += width;
+        }
+      });
+      if (hiddenNodes.length) {
+        overflow.classList.remove("hidden");
+        overflow.onclick = () => renderBookmarkMenu(hiddenNodes, overflow);
+        overflow.title = hiddenNodes.length + " more bookmarks";
+      }
+    });
+  }
+
+  function renderBookmarkManager(nodes) {
+    const manager = $("bookmark-manager");
+    const search = ($("bm-search").value || "").trim().toLowerCase();
+    const parent = $("bm-parent");
+    parent.textContent = "";
+    const root = document.createElement("option");
+    root.value = "";
+    root.textContent = "Bookmarks root";
+    parent.appendChild(root);
+    const visitFolders = (items, depth = 0) => {
+      for (const node of items) {
+        if (!bookmarkIsFolder(node)) continue;
+        const option = document.createElement("option");
+        option.value = node.id;
+        option.textContent = "  ".repeat(depth) + node.title;
+        parent.appendChild(option);
+        visitFolders(node.children || [], depth + 1);
+      }
+    };
+    visitFolders(nodes);
+    const parentValue = parent.dataset.value || "";
+    parent.value = [...parent.options].some((option) => option.value === parentValue)
+      ? parentValue
+      : "";
+
+    manager.textContent = "";
+    const renderNodes = (items, depth = 0, parentId = "") => {
+      items.forEach((node, index) => {
+        if (search && !(node.title || "").toLowerCase().includes(search) &&
+            !(node.url || "").toLowerCase().includes(search) &&
+            !node.children?.some((child) =>
+              JSON.stringify(child).toLowerCase().includes(search))) {
+          return;
+        }
+        const row = document.createElement("div");
+        row.className = "bookmark-tree-row";
+        row.draggable = true;
+        row.dataset.id = node.id;
+        row.dataset.parent = parentId;
+        row.dataset.index = String(index);
+        row.style.paddingLeft = (12 + depth * 18) + "px";
+        row.appendChild(bookmarkIcon(node));
+        const title = document.createElement("span");
+        title.className = "bookmark-tree-title";
+        title.textContent = node.title || node.url;
+        title.title = node.url || "Folder";
+        row.appendChild(title);
+        const more = document.createElement("button");
+        more.className = "link";
+        more.textContent = "⋯";
+        more.addEventListener("click", (event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          openBookmarkContext(node, rect.left, rect.bottom);
+        });
+        row.appendChild(more);
+        row.addEventListener("contextmenu", (event) => {
+          event.preventDefault();
+          openBookmarkContext(node, event.clientX, event.clientY);
+        });
+        row.addEventListener("dragstart", (event) => {
+          draggedBookmark = node.id;
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/plain", node.id);
+        });
+        row.addEventListener("dragover", (event) => {
+          event.preventDefault();
+          row.classList.add("drag-over");
+        });
+        row.addEventListener("dragleave", () => row.classList.remove("drag-over"));
+        row.addEventListener("drop", (event) => {
+          event.preventDefault();
+          row.classList.remove("drag-over");
+          const target = draggedBookmark || event.dataTransfer.getData("text/plain");
+          if (!target || target === node.id) return;
+          const targetParent = bookmarkIsFolder(node) ? node.id : parentId;
+          const position = bookmarkIsFolder(node) ? (node.children || []).length : index;
+          post({
+            cmd: "bookmarkmove",
+            target,
+            parent: targetParent || undefined,
+            position,
+          });
+          draggedBookmark = null;
+        });
+        manager.appendChild(row);
+        if (bookmarkIsFolder(node)) renderNodes(node.children || [], depth + 1, node.id);
+      });
+    };
+    renderNodes(nodes);
+  }
 
   function render(s) {
     state = s;
@@ -512,23 +807,20 @@
     $("progress").classList.toggle("on", !!s.loading);
 
     const bar = $("bookmarks");
-    bar.textContent = "";
-    if (!s.prefs.show_bookmarks || s.bookmarks.length === 0) {
+    const bookmarkItems = $("bookmark-items");
+    const nextSignature = JSON.stringify(s.bookmark_tree || []);
+    if (!s.prefs.show_bookmarks || !(s.bookmark_tree || []).length) {
       bar.classList.add("hidden");
     } else {
       bar.classList.remove("hidden");
-      for (const b of s.bookmarks.slice(0, 14)) {
-        const el = document.createElement("button");
-        el.className = "bm";
-        el.title = b.url;
-        el.innerHTML = ICON_FOLDER;
-        const label = document.createElement("span");
-        label.textContent = b.title || b.url;
-        el.appendChild(label);
-        el.addEventListener("click", () => post({ cmd: "navigate", text: b.url }));
-        bar.appendChild(el);
+      if (bookmarkSignature !== nextSignature) {
+        bookmarkSignature = nextSignature;
+        bookmarkItems.textContent = "";
+        for (const node of s.bookmark_tree || []) bookmarkItems.appendChild(bookmarkButton(node));
       }
+      scheduleBookmarkLayout();
     }
+    renderBookmarkManager(s.bookmark_tree || []);
 
     const fb = $("findbar");
     fb.classList.toggle("hidden", !s.find.open);
@@ -855,7 +1147,7 @@
     // webview, which sits directly below the chrome. Rust clamps to the client
     // height. See #15.
     let panelOpen = false;
-    for (const id of ["menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "tabsearch"]) {
+    for (const id of ["menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "panel-bookmarks", "panel-bookmark-context", "tabsearch"]) {
       const p = $(id);
       if (p && !p.classList.contains("hidden")) { panelOpen = true; break; }
     }
@@ -863,9 +1155,11 @@
     if (h > 0 && Math.abs(h - lastHeight) >= 1) { lastHeight = h; post({ cmd: "height", height: h }); }
   }
   if (window.ResizeObserver) new ResizeObserver(reportHeight).observe($("chrome"));
+  if (window.ResizeObserver) new ResizeObserver(scheduleBookmarkLayout).observe($("bookmark-items"));
+  window.addEventListener("resize", scheduleBookmarkLayout);
 
   function closePanels() {
-    for (const id of ["menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "tabsearch"]) $(id).classList.add("hidden");
+    for (const id of ["menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "panel-bookmarks", "panel-bookmark-context", "tabsearch"]) $(id).classList.add("hidden");
     $("scrim").classList.remove("show");
     menuOpen = false;
     reportHeight();
@@ -1003,6 +1297,21 @@
 
   $("bm-import").addEventListener("click", () => post({ cmd: "importbookmarks", text: $("bm-path").value }));
   $("bm-export").addEventListener("click", () => post({ cmd: "exportbookmarks" }));
+  $("bm-add").addEventListener("click", () => post({
+    cmd: "bookmarkcreate",
+    parent: $("bm-parent").value || undefined,
+    text: $("bm-name").value,
+    url: $("bm-url").value,
+  }));
+  $("bm-add-folder").addEventListener("click", () => post({
+    cmd: "bookmarkfolder",
+    parent: $("bm-parent").value || undefined,
+    text: $("bm-name").value,
+  }));
+  $("bm-parent").addEventListener("change", () => {
+    $("bm-parent").dataset.value = $("bm-parent").value;
+  });
+  $("bm-search").addEventListener("input", () => renderBookmarkManager(state?.bookmark_tree || []));
   $("rule-add").addEventListener("click", () => post({
     cmd: "addrule",
     text: $("rule-host").value,
@@ -1047,7 +1356,25 @@
   document.addEventListener("keydown", (e) => {
     const ctrl = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
-    if (e.key === "Escape" && menuOpen) { closePanels(); e.preventDefault(); return; }
+    if (e.key === "Escape" && [
+      "menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed",
+      "panel-bookmarks", "panel-bookmark-context", "tabsearch",
+    ].some((id) => !$(id).classList.contains("hidden"))) {
+      closePanels();
+      e.preventDefault();
+      return;
+    }
+    if (!$("panel-bookmarks").classList.contains("hidden") &&
+        ["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) {
+      const buttons = [...$("panel-bookmarks").querySelectorAll("button")];
+      if (!buttons.length) return;
+      if (e.key === "ArrowDown") bookmarkMenuSelection = (bookmarkMenuSelection + 1) % buttons.length;
+      if (e.key === "ArrowUp") bookmarkMenuSelection = (bookmarkMenuSelection - 1 + buttons.length) % buttons.length;
+      buttons[bookmarkMenuSelection].focus();
+      if (e.key === "Enter") buttons[bookmarkMenuSelection].click();
+      e.preventDefault();
+      return;
+    }
     if (ctrl && k === "t" && !e.shiftKey) { post({ cmd: "newtab" }); e.preventDefault(); return; }
     if (ctrl && k === "t" && e.shiftKey) { post({ cmd: "reopen" }); e.preventDefault(); return; }
     if (ctrl && k === "a" && e.shiftKey) { openTabSearch(); e.preventDefault(); return; }

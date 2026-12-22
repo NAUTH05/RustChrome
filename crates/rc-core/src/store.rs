@@ -214,23 +214,475 @@ pub struct Bookmark {
     pub url: String,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct BookmarkNode {
+    pub id: String,
+    pub title: String,
+    pub url: Option<String>,
+    pub favicon: Option<String>,
+    pub children: Vec<BookmarkNode>,
+}
+
+impl BookmarkNode {
+    pub fn bookmark(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        url: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            url: Some(url.into()),
+            favicon: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn folder(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            url: None,
+            favicon: None,
+            children: Vec::new(),
+        }
+    }
+
+    pub fn is_folder(&self) -> bool {
+        self.url.is_none()
+    }
+
+    pub fn leaf(&self) -> Option<Bookmark> {
+        self.url.as_ref().map(|url| Bookmark {
+            title: self.title.clone(),
+            url: url.clone(),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct BookmarkStore {
+    pub version: u32,
+    pub roots: Vec<BookmarkNode>,
+}
+
+impl Default for BookmarkStore {
+    fn default() -> Self {
+        Self {
+            version: 2,
+            roots: Vec::new(),
+        }
+    }
+}
+
+impl BookmarkStore {
+    pub fn from_legacy(items: Vec<Bookmark>) -> Self {
+        let roots = items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| {
+                BookmarkNode::bookmark(format!("bookmark-{}", index + 1), item.title, item.url)
+            })
+            .collect();
+        Self { version: 2, roots }
+    }
+
+    pub fn from_json(raw: &str) -> Option<Self> {
+        if let Ok(mut store) = serde_json::from_str::<Self>(raw) {
+            if store.version == 2 {
+                store.repair_ids();
+                store.repair_favicons();
+                return Some(store);
+            }
+            return None;
+        }
+        let legacy: Vec<Bookmark> = serde_json::from_str(raw).ok()?;
+        Some(Self::from_legacy(legacy))
+    }
+
+    pub fn flatten(&self) -> Vec<Bookmark> {
+        let mut out = Vec::new();
+        Self::flatten_nodes(&self.roots, &mut out);
+        out
+    }
+
+    pub fn bookmark_count(&self) -> usize {
+        self.roots.iter().map(count_bookmarks).sum()
+    }
+
+    fn flatten_nodes(nodes: &[BookmarkNode], out: &mut Vec<Bookmark>) {
+        for node in nodes {
+            if let Some(leaf) = node.leaf() {
+                out.push(leaf);
+            }
+            Self::flatten_nodes(&node.children, out);
+        }
+    }
+
+    pub fn find(&self, id: &str) -> Option<&BookmarkNode> {
+        find_node(&self.roots, id)
+    }
+
+    pub fn find_mut(&mut self, id: &str) -> Option<&mut BookmarkNode> {
+        find_node_mut(&mut self.roots, id)
+    }
+
+    pub fn contains_url(&self, url: &str) -> bool {
+        self.flatten().iter().any(|item| item.url == url)
+    }
+
+    pub fn next_id(&self) -> String {
+        let used: std::collections::HashSet<&str> = self.roots.iter().flat_map(flat_ids).collect();
+        for index in 1.. {
+            let candidate = format!("bookmark-{index}");
+            if !used.contains(candidate.as_str()) {
+                return candidate;
+            }
+        }
+        unreachable!()
+    }
+
+    pub fn add_bookmark(
+        &mut self,
+        parent: Option<&str>,
+        title: String,
+        url: String,
+    ) -> Result<String, String> {
+        let id = self.next_id();
+        let node = BookmarkNode::bookmark(id.clone(), title, url);
+        self.insert(parent, node)?;
+        Ok(id)
+    }
+
+    pub fn add_folder(&mut self, parent: Option<&str>, title: String) -> Result<String, String> {
+        let id = self.next_id();
+        let node = BookmarkNode::folder(id.clone(), title);
+        self.insert(parent, node)?;
+        Ok(id)
+    }
+
+    fn insert(&mut self, parent: Option<&str>, node: BookmarkNode) -> Result<(), String> {
+        match parent {
+            Some(id) => {
+                let Some(folder) = self.find_mut(id) else {
+                    return Err("bookmark parent was not found".into());
+                };
+                if !folder.is_folder() {
+                    return Err("bookmark parent is not a folder".into());
+                }
+                folder.children.push(node);
+            }
+            None => self.roots.push(node),
+        }
+        Ok(())
+    }
+
+    pub fn remove(&mut self, id: &str) -> Option<BookmarkNode> {
+        take_node(&mut self.roots, id)
+    }
+
+    pub fn remove_url(&mut self, url: &str) -> bool {
+        let Some(id) = find_url_id(&self.roots, url) else {
+            return false;
+        };
+        self.remove(&id).is_some()
+    }
+
+    pub fn ids_for_url(&self, url: &str) -> Vec<String> {
+        let mut ids = Vec::new();
+        collect_url_ids(&self.roots, url, &mut ids);
+        ids
+    }
+
+    pub fn rename(&mut self, id: &str, title: String) -> bool {
+        let Some(node) = self.find_mut(id) else {
+            return false;
+        };
+        node.title = title;
+        true
+    }
+
+    pub fn edit_url(&mut self, id: &str, title: String, url: String) -> bool {
+        let Some(node) = self.find_mut(id) else {
+            return false;
+        };
+        if node.is_folder() {
+            return false;
+        }
+        node.title = title;
+        node.url = Some(url);
+        true
+    }
+
+    pub fn set_favicon(&mut self, id: &str, favicon: Option<String>) -> bool {
+        let Some(node) = self.find_mut(id) else {
+            return false;
+        };
+        node.favicon = favicon;
+        true
+    }
+
+    pub fn move_node(
+        &mut self,
+        id: &str,
+        parent: Option<&str>,
+        index: usize,
+    ) -> Result<(), String> {
+        if parent == Some(id)
+            || parent.is_some_and(|target| {
+                self.find(id)
+                    .is_some_and(|node| find_node(&node.children, target).is_some())
+            })
+        {
+            return Err("a bookmark folder cannot contain itself".into());
+        }
+        let Some(node) = self.remove(id) else {
+            return Err("bookmark was not found".into());
+        };
+        let target = match parent {
+            Some(parent_id) => {
+                let Some(folder) = self.find_mut(parent_id) else {
+                    self.roots.push(node);
+                    return Err("bookmark parent was not found".into());
+                };
+                if !folder.is_folder() {
+                    self.roots.push(node);
+                    return Err("bookmark parent is not a folder".into());
+                }
+                &mut folder.children
+            }
+            None => &mut self.roots,
+        };
+        target.insert(index.min(target.len()), node);
+        Ok(())
+    }
+
+    pub fn merge(&mut self, incoming: Self) -> (usize, usize) {
+        let existing_urls: std::collections::HashSet<String> =
+            self.flatten().into_iter().map(|item| item.url).collect();
+        let mut added = 0;
+        let mut skipped = 0;
+        for mut node in incoming.roots {
+            let before = count_bookmarks(&node);
+            retain_new_bookmarks(&mut node, &existing_urls);
+            let after = count_bookmarks(&node);
+            added += after;
+            skipped += before - after;
+            if !node.is_folder() || !node.children.is_empty() {
+                self.roots.push(self.with_fresh_ids(node));
+            }
+        }
+        (added, skipped)
+    }
+
+    fn with_fresh_ids(&self, mut node: BookmarkNode) -> BookmarkNode {
+        let mut used: std::collections::HashSet<String> = self
+            .roots
+            .iter()
+            .flat_map(flat_ids)
+            .map(str::to_string)
+            .collect();
+        assign_ids(&mut node, &mut used);
+        node
+    }
+
+    fn repair_ids(&mut self) {
+        let mut used = std::collections::HashSet::new();
+        for node in &mut self.roots {
+            assign_ids(node, &mut used);
+        }
+    }
+
+    fn repair_favicons(&mut self) {
+        for node in &mut self.roots {
+            sanitize_favicons(node);
+        }
+    }
+}
+
+fn find_node<'a>(nodes: &'a [BookmarkNode], id: &str) -> Option<&'a BookmarkNode> {
+    for node in nodes {
+        if node.id == id {
+            return Some(node);
+        }
+        if let Some(found) = find_node(&node.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_node_mut<'a>(nodes: &'a mut [BookmarkNode], id: &str) -> Option<&'a mut BookmarkNode> {
+    for node in nodes {
+        if node.id == id {
+            return Some(node);
+        }
+        if let Some(found) = find_node_mut(&mut node.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn take_node(nodes: &mut Vec<BookmarkNode>, id: &str) -> Option<BookmarkNode> {
+    if let Some(index) = nodes.iter().position(|node| node.id == id) {
+        return Some(nodes.remove(index));
+    }
+    for node in nodes {
+        if let Some(found) = take_node(&mut node.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_url_id(nodes: &[BookmarkNode], url: &str) -> Option<String> {
+    for node in nodes {
+        if node.url.as_deref() == Some(url) {
+            return Some(node.id.clone());
+        }
+        if let Some(found) = find_url_id(&node.children, url) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn collect_url_ids(nodes: &[BookmarkNode], url: &str, ids: &mut Vec<String>) {
+    for node in nodes {
+        if node.url.as_deref() == Some(url) {
+            ids.push(node.id.clone());
+        }
+        collect_url_ids(&node.children, url, ids);
+    }
+}
+
+fn flat_ids(node: &BookmarkNode) -> Box<dyn Iterator<Item = &str> + '_> {
+    let nested = node.children.iter().flat_map(flat_ids);
+    Box::new(std::iter::once(node.id.as_str()).chain(nested))
+}
+
+fn assign_ids(node: &mut BookmarkNode, used: &mut std::collections::HashSet<String>) {
+    if node.id.is_empty() || !used.insert(node.id.clone()) {
+        for index in 1.. {
+            let candidate = format!("bookmark-{index}");
+            if used.insert(candidate.clone()) {
+                node.id = candidate;
+                break;
+            }
+        }
+    }
+    for child in &mut node.children {
+        assign_ids(child, used);
+    }
+}
+
+fn sanitize_favicons(node: &mut BookmarkNode) {
+    if node.favicon.as_deref().is_some_and(|url| {
+        !url.starts_with("https://rustchrome.internal/favicons/")
+            || !url.ends_with(".png")
+            || url
+                .trim_start_matches("https://rustchrome.internal/favicons/")
+                .trim_end_matches(".png")
+                .chars()
+                .any(|character| !character.is_ascii_hexdigit() && character != '-')
+    }) {
+        node.favicon = None;
+    }
+    for child in &mut node.children {
+        sanitize_favicons(child);
+    }
+}
+
+fn count_bookmarks(node: &BookmarkNode) -> usize {
+    usize::from(node.url.is_some()) + node.children.iter().map(count_bookmarks).sum::<usize>()
+}
+
+fn retain_new_bookmarks(node: &mut BookmarkNode, existing: &std::collections::HashSet<String>) {
+    if node
+        .url
+        .as_deref()
+        .is_some_and(|url| existing.contains(url))
+    {
+        node.children.clear();
+        node.url = None;
+        node.title.clear();
+    }
+    node.children.retain(|child| {
+        child
+            .url
+            .as_deref()
+            .is_none_or(|url| !existing.contains(url))
+    });
+    for child in &mut node.children {
+        retain_new_bookmarks(child, existing);
+    }
+}
+
 pub fn bookmarks_path() -> PathBuf {
     data_dir().join("bookmarks.json")
 }
 
 pub fn load_bookmarks() -> Vec<Bookmark> {
-    std::fs::read_to_string(bookmarks_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<Bookmark>>(&s).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|bookmark| crate::features::safe_bookmark_url(&bookmark.url).is_some())
-        .collect()
+    load_bookmark_store().flatten()
+}
+
+pub fn load_bookmark_store() -> BookmarkStore {
+    let Ok(raw) = std::fs::read_to_string(bookmarks_path()) else {
+        return BookmarkStore::default();
+    };
+    let Some(store) = BookmarkStore::from_json(&raw) else {
+        return BookmarkStore::default();
+    };
+    if raw.trim_start().starts_with('[') {
+        let backup = bookmarks_path().with_extension("json.bak");
+        if !backup.exists() {
+            let _ = std::fs::write(&backup, raw.as_bytes());
+        }
+        let _ = save_bookmark_store(&store);
+    }
+    store
 }
 
 pub fn save_bookmarks(items: &[Bookmark]) -> std::io::Result<()> {
-    let s = serde_json::to_string_pretty(items)?;
-    write_atomic(&bookmarks_path(), s.as_bytes())
+    let mut existing = load_bookmark_store();
+    let desired: std::collections::HashSet<&str> =
+        items.iter().map(|item| item.url.as_str()).collect();
+    retain_urls(&mut existing.roots, &desired);
+    for item in items {
+        if let Some(id) = find_url_id(&existing.roots, &item.url) {
+            let _ = existing.edit_url(&id, item.title.clone(), item.url.clone());
+        } else {
+            let _ = existing.add_bookmark(None, item.title.clone(), item.url.clone());
+        }
+    }
+    save_bookmark_store(&existing)
+}
+
+pub fn save_bookmark_store(store: &BookmarkStore) -> std::io::Result<()> {
+    let path = bookmarks_path();
+    if path.exists()
+        && std::fs::read_to_string(&path).is_ok_and(|raw| raw.trim_start().starts_with('['))
+    {
+        let backup = path.with_extension("json.bak");
+        if !backup.exists() {
+            let _ = std::fs::copy(&path, backup);
+        }
+    }
+    let encoded = serde_json::to_string_pretty(store)?;
+    write_atomic(&path, encoded.as_bytes())
+}
+
+fn retain_urls(nodes: &mut Vec<BookmarkNode>, desired: &std::collections::HashSet<&str>) {
+    nodes.retain_mut(|node| {
+        if let Some(url) = node.url.as_deref() {
+            return desired.contains(url);
+        }
+        retain_urls(&mut node.children, desired);
+        !node.children.is_empty()
+    });
 }
 
 // ---------------------------------------------------------------- userscripts
@@ -615,5 +1067,38 @@ mod tests {
         let s = serde_json::to_string(&b).unwrap();
         let back: Vec<Bookmark> = serde_json::from_str(&s).unwrap();
         assert_eq!(back, b);
+    }
+
+    #[test]
+    fn legacy_bookmarks_migrate_to_versioned_store() {
+        let raw = r#"[{"title":"One","url":"https://one.test/"},{"title":"Two","url":"https://two.test/"}]"#;
+        let store = BookmarkStore::from_json(raw).unwrap();
+        assert_eq!(store.version, 2);
+        assert_eq!(store.flatten().len(), 2);
+        assert!(store.roots.iter().all(|node| !node.id.is_empty()));
+    }
+
+    #[test]
+    fn bookmark_store_rejects_remote_favicon_surfaces() {
+        let raw = r#"{"version":2,"roots":[{"id":"one","title":"One","url":"https://one.test/","favicon":"https://attacker.test/track.png","children":[]}]}"#;
+        let store = BookmarkStore::from_json(raw).unwrap();
+        assert!(store.roots[0].favicon.is_none());
+    }
+
+    #[test]
+    fn bookmark_folders_support_safe_move_and_reorder() {
+        let mut store = BookmarkStore::default();
+        let folder = store.add_folder(None, "Work".into()).unwrap();
+        let child = store
+            .add_bookmark(None, "Example".into(), "https://example.test/".into())
+            .unwrap();
+        store.move_node(&child, Some(&folder), 0).unwrap();
+        assert_eq!(store.find(&folder).unwrap().children[0].id, child);
+        assert!(store.move_node(&folder, Some(&folder), 0).is_err());
+        let first = store
+            .add_bookmark(Some(&folder), "First".into(), "https://first.test/".into())
+            .unwrap();
+        store.move_node(&first, Some(&folder), 0).unwrap();
+        assert_eq!(store.find(&folder).unwrap().children[0].id, first);
     }
 }

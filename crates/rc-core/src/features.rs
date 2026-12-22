@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::store::Bookmark;
+use crate::store::{Bookmark, BookmarkNode, BookmarkStore};
 
 // ---------------------------------------------------------------- bookmarks
 
@@ -75,35 +75,108 @@ fn html_unescape(s: &str) -> String {
 
 /// Parse a Netscape bookmark file — the format both Chrome and Firefox export.
 pub fn parse_netscape_html(html: &str) -> Vec<Bookmark> {
-    let mut out = Vec::new();
-    let mut rest = html;
-    while let Some(pos) = rest.find("<A ") {
-        rest = &rest[pos + 3..];
-        let Some(tag_end) = rest.find('>') else { break };
-        let attrs = &rest[..tag_end];
-        let body = &rest[tag_end + 1..];
-        let Some(close) = body.find("</A>") else {
-            break;
-        };
+    parse_netscape_store(html).flatten()
+}
 
-        let href = attr_value(attrs, "HREF").or_else(|| attr_value(attrs, "href"));
-        let tags = attr_value(attrs, "TAGS").unwrap_or_default();
-        let title = html_unescape(body[..close].trim());
-        if let Some(url) = href {
-            if safe_bookmark_url(&url).is_some() {
-                // A single tag like "unsorted" marks the Firefox "Unsorted
-                // Bookmarks" placeholder rather than a real folder.
-                if !tags.eq_ignore_ascii_case("unsorted") {
-                    out.push(Bookmark {
-                        title: if title.is_empty() { url.clone() } else { title },
-                        url,
-                    });
+pub fn parse_netscape_store(html: &str) -> BookmarkStore {
+    let mut roots = Vec::new();
+    let mut folders: Vec<BookmarkNode> = Vec::new();
+    let mut pending_folder: Option<String> = None;
+    let mut next_id = 1usize;
+    let mut rest = html;
+    while let Some((tag, lower_pos)) = next_bookmark_tag(rest) {
+        rest = &rest[lower_pos + 1..];
+        match tag {
+            "h3" => {
+                let Some(tag_end) = rest.find('>') else {
+                    break;
+                };
+                let body = &rest[tag_end + 1..];
+                let Some(close) = body.to_ascii_lowercase().find("</h3>") else {
+                    break;
+                };
+                pending_folder = Some(html_unescape(body[..close].trim()));
+                rest = &body[close + 5..];
+            }
+            "dl" => {
+                if let Some(title) = pending_folder.take() {
+                    folders.push(BookmarkNode::folder(
+                        format!("bookmark-import-{next_id}"),
+                        title,
+                    ));
+                    next_id += 1;
                 }
             }
+            "/dl" => {
+                if let Some(folder) = folders.pop() {
+                    add_imported_node(&mut roots, &mut folders, folder);
+                }
+            }
+            "a" => {
+                let Some(tag_end) = rest.find('>') else {
+                    break;
+                };
+                let attrs = &rest[..tag_end];
+                let body = &rest[tag_end + 1..];
+                let lower = body.to_ascii_lowercase();
+                let Some(close) = lower.find("</a>") else {
+                    break;
+                };
+                let href = attr_value(attrs, "HREF").or_else(|| attr_value(attrs, "href"));
+                let tags = attr_value(attrs, "TAGS").unwrap_or_default();
+                if let Some(url) = href.filter(|url| {
+                    safe_bookmark_url(url).is_some() && !tags.eq_ignore_ascii_case("unsorted")
+                }) {
+                    let title = html_unescape(body[..close].trim());
+                    let node = BookmarkNode::bookmark(
+                        format!("bookmark-import-{next_id}"),
+                        if title.is_empty() { url.clone() } else { title },
+                        url,
+                    );
+                    next_id += 1;
+                    add_imported_node(&mut roots, &mut folders, node);
+                }
+                rest = &body[close + 4..];
+            }
+            _ => {}
         }
-        rest = &body[close + 4..];
     }
-    out
+    while let Some(folder) = folders.pop() {
+        add_imported_node(&mut roots, &mut folders, folder);
+    }
+    BookmarkStore { version: 2, roots }
+}
+
+fn next_bookmark_tag(input: &str) -> Option<(&'static str, usize)> {
+    let lower = input.to_ascii_lowercase();
+    ["<h3", "<a ", "</dl>", "<dl"]
+        .into_iter()
+        .filter_map(|needle| {
+            lower.find(needle).map(|pos| {
+                (
+                    match needle {
+                        "<h3" => "h3",
+                        "<a " => "a",
+                        "</dl>" => "/dl",
+                        _ => "dl",
+                    },
+                    pos,
+                )
+            })
+        })
+        .min_by_key(|(_, pos)| *pos)
+}
+
+fn add_imported_node(
+    roots: &mut Vec<BookmarkNode>,
+    folders: &mut [BookmarkNode],
+    node: BookmarkNode,
+) {
+    if let Some(parent) = folders.last_mut() {
+        parent.children.push(node);
+    } else {
+        roots.push(node);
+    }
 }
 
 fn attr_value(attrs: &str, name: &str) -> Option<String> {
@@ -121,21 +194,29 @@ fn attr_value(attrs: &str, name: &str) -> Option<String> {
 
 /// Parse Chrome's own `Bookmarks` JSON file (the one inside a profile).
 pub fn parse_chrome_json(json: &str) -> Vec<Bookmark> {
+    parse_chrome_store(json).flatten()
+}
+
+pub fn parse_chrome_store(json: &str) -> BookmarkStore {
     let Ok(v) = serde_json::from_str::<Value>(json) else {
-        return Vec::new();
+        return BookmarkStore::default();
     };
     let mut out = Vec::new();
+    let mut next_id = 1;
     if let Some(roots) = v.get("roots") {
         for key in ["bookmark_bar", "other", "synced"] {
             if let Some(node) = roots.get(key) {
-                walk_chrome_node(node, &mut out, 0);
+                walk_chrome_node(node, &mut out, 0, &mut next_id);
             }
         }
     }
-    out
+    BookmarkStore {
+        version: 2,
+        roots: out,
+    }
 }
 
-fn walk_chrome_node(node: &Value, out: &mut Vec<Bookmark>, depth: usize) {
+fn walk_chrome_node(node: &Value, out: &mut Vec<BookmarkNode>, depth: usize, next_id: &mut usize) {
     if depth > 32 {
         return;
     }
@@ -146,16 +227,42 @@ fn walk_chrome_node(node: &Value, out: &mut Vec<Bookmark>, depth: usize) {
                 .and_then(|n| n.as_str())
                 .unwrap_or(url)
                 .to_string();
-            out.push(Bookmark {
+            out.push(BookmarkNode::bookmark(
+                format!("bookmark-import-{next_id}"),
                 title,
-                url: url.to_string(),
-            });
+                url.to_string(),
+            ));
+            *next_id += 1;
             return;
         }
     }
     if let Some(children) = node.get("children").and_then(|c| c.as_array()) {
+        let root_container = depth == 0
+            && node
+                .get("type")
+                .and_then(|kind| kind.as_str())
+                .is_none_or(|kind| kind != "folder");
+        let mut folder = if root_container {
+            None
+        } else {
+            let id = format!("bookmark-import-{next_id}");
+            *next_id += 1;
+            Some(BookmarkNode::folder(
+                id,
+                node.get("name")
+                    .and_then(|name| name.as_str())
+                    .unwrap_or("Folder")
+                    .to_string(),
+            ))
+        };
         for child in children {
-            walk_chrome_node(child, out, depth + 1);
+            match folder.as_mut() {
+                Some(folder) => walk_chrome_node(child, &mut folder.children, depth + 1, next_id),
+                None => walk_chrome_node(child, out, depth + 1, next_id),
+            }
+        }
+        if let Some(folder) = folder {
+            out.push(folder);
         }
     }
 }
@@ -188,22 +295,26 @@ pub fn chrome_bookmarks_path() -> Option<PathBuf> {
 /// Sniff the format instead of trusting the extension: exports are often saved
 /// without one, and Chrome's file has no extension at all.
 pub fn parse_bookmarks_file(path: &Path) -> Result<Vec<Bookmark>, String> {
+    parse_bookmarks_file_store(path).map(|store| store.flatten())
+}
+
+pub fn parse_bookmarks_file_store(path: &Path) -> Result<BookmarkStore, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let trimmed = text.trim_start();
-    let items = if trimmed.starts_with('{') {
-        parse_chrome_json(&text)
+    let store = if trimmed.starts_with('{') {
+        parse_chrome_store(&text)
     } else if text.contains("<A ") || text.contains("<a ") {
-        parse_netscape_html(&text)
+        parse_netscape_store(&text)
     } else {
         return Err(format!(
             "{} is neither a Netscape bookmark file nor a Chrome Bookmarks JSON file",
             path.display()
         ));
     };
-    if items.is_empty() {
+    if store.flatten().is_empty() {
         return Err(format!("no bookmarks found in {}", path.display()));
     }
-    Ok(items)
+    Ok(store)
 }
 
 /// Merge imported bookmarks into the existing list, skipping duplicates by URL.
@@ -223,24 +334,41 @@ pub fn merge_bookmarks(existing: &mut Vec<Bookmark>, incoming: Vec<Bookmark>) ->
 }
 
 pub fn export_netscape(items: &[Bookmark]) -> String {
+    export_netscape_store(&BookmarkStore::from_legacy(items.to_vec()))
+}
+
+pub fn export_netscape_store(store: &BookmarkStore) -> String {
     let mut s = String::from(
         "<!DOCTYPE NETSCAPE-Bookmark-file-1>\n\
          <!-- This is an automatically generated file. Do not edit. -->\n\
          <META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n\
          <TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n",
     );
-    for b in items {
-        if safe_bookmark_url(&b.url).is_none() {
-            continue;
-        }
-        s.push_str(&format!(
-            "    <DT><A HREF=\"{}\">{}</A>\n",
-            escape_attr(&b.url),
-            escape_text(&b.title)
-        ));
-    }
+    append_netscape_nodes(&mut s, &store.roots, 1);
     s.push_str("</DL><p>\n");
     s
+}
+
+fn append_netscape_nodes(output: &mut String, nodes: &[BookmarkNode], depth: usize) {
+    let indent = "    ".repeat(depth);
+    for node in nodes {
+        if let Some(url) = node.url.as_deref() {
+            if safe_bookmark_url(url).is_some() {
+                output.push_str(&format!(
+                    "{indent}<DT><A HREF=\"{}\">{}</A>\n",
+                    escape_attr(url),
+                    escape_text(&node.title)
+                ));
+            }
+        } else {
+            output.push_str(&format!(
+                "{indent}<DT><H3>{}</H3>\n{indent}<DL><p>\n",
+                escape_text(&node.title)
+            ));
+            append_netscape_nodes(output, &node.children, depth + 1);
+            output.push_str(&format!("{indent}</DL><p>\n"));
+        }
+    }
 }
 
 fn escape_attr(s: &str) -> String {
@@ -802,6 +930,25 @@ mod tests {
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].url, items[0].url);
         assert_eq!(back[0].title, items[0].title);
+    }
+
+    #[test]
+    fn bookmark_tree_roundtrips_chrome_and_netscape_folders() {
+        let json = r#"{"roots":{"bookmark_bar":{"type":"folder","name":"Bar","children":[
+            {"type":"url","name":"A","url":"https://a.test/"},
+            {"type":"folder","name":"Nested","children":[
+                {"type":"url","name":"B","url":"https://b.test/"}]}]}}}"#;
+        let chrome = parse_chrome_store(json);
+        assert_eq!(chrome.roots.len(), 1);
+        assert_eq!(chrome.roots[0].children.len(), 2);
+        assert_eq!(
+            chrome.roots[0].children[1].children[0].url.as_deref(),
+            Some("https://b.test/")
+        );
+        let html = export_netscape_store(&chrome);
+        let imported = parse_netscape_store(&html);
+        assert_eq!(imported.flatten().len(), 2);
+        assert_eq!(imported.roots[0].children[1].children[0].title, "B");
     }
 
     #[test]

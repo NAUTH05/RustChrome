@@ -2742,16 +2742,24 @@ fn ext_files() -> Vec<PathBuf> {
 }
 
 fn load_bookmarks() -> Vec<Bookmark> {
-    std::fs::read_to_string(data_dir().join("bookmarks.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<Bookmark>>(&s).ok())
-        .unwrap_or_default()
+    rc_core::store::load_bookmarks()
+        .into_iter()
+        .map(|item| Bookmark {
+            title: item.title,
+            url: item.url,
+        })
+        .collect()
 }
 
 fn save_bookmarks(bm: &[Bookmark]) {
-    if let Ok(s) = serde_json::to_string(bm) {
-        let _ = std::fs::write(data_dir().join("bookmarks.json"), s);
-    }
+    let shared: Vec<rc_core::store::Bookmark> = bm
+        .iter()
+        .map(|item| rc_core::store::Bookmark {
+            title: item.title.clone(),
+            url: item.url.clone(),
+        })
+        .collect();
+    let _ = rc_core::store::save_bookmarks(&shared);
 }
 
 fn main() {
