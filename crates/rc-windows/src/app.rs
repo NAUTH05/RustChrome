@@ -95,7 +95,7 @@ pub struct App {
     pub prefs: Prefs,
     pub chrome: Option<chrome::Chrome>,
     tabs: Vec<Tab>,
-    pub active: usize,
+    pub active_id: Option<u64>,
     pub next_id: u64,
     pub session: SessionState,
     pub tab_search_open: bool,
@@ -151,7 +151,7 @@ impl App {
             prefs,
             chrome: None,
             tabs: Vec::new(),
-            active: 0,
+            active_id: None,
             next_id: 1,
             session,
             tab_search_open: false,
@@ -201,8 +201,10 @@ impl App {
                 "restoring {} tab(s) after a crash",
                 prev.tabs.len()
             ));
-            for url in prev.tabs.iter().take(20) {
-                self.new_tab(Some(url.clone()), true);
+            let urls: Vec<String> = prev.tabs.iter().take(20).cloned().collect();
+            let active = prev.active.min(urls.len().saturating_sub(1));
+            for (index, url) in urls.into_iter().enumerate() {
+                self.new_tab(Some(url), index == active);
             }
         }
         self.trace(&format!(
@@ -222,7 +224,9 @@ impl App {
             self.fatal(&e);
             return;
         }
-        self.new_tab(None, true);
+        if self.tabs.is_empty() {
+            self.new_tab(None, true);
+        }
         if store::Prefs::first_run() {
             self.open_internal_page("setup");
             store::Prefs::mark_setup_seen();
@@ -372,11 +376,13 @@ impl App {
             scripts: Vec::new(),
             wants: Some(url),
             navigation_id: None,
-            loading: false,
+            loading: true,
             is_new_tab: false,
         });
         if activate || self.tabs.len() == 1 {
-            self.active = self.tabs.len() - 1;
+            self.active_id = Some(id);
+            self.sync_controller_visibility();
+            window::invalidate(self.hwnd);
         }
 
         let env = self.env.clone();
@@ -406,6 +412,7 @@ impl App {
         match res {
             Err(e) => {
                 self.trace(&format!("tab {id} failed: {e}"));
+                self.tabs[idx].loading = false;
                 self.tabs[idx].title = "Tab failed".to_string();
                 self.push_state();
                 if self.smoke {
@@ -424,7 +431,7 @@ impl App {
                 );
             }
             Ok(created) => {
-                let is_active = idx == self.active;
+                let is_active = self.active_id == Some(id);
                 privacy::configure(&created.webview, &self.prefs, false);
                 let ua = if self.prefs.antifp {
                     Some(self.ua.clone())
@@ -452,6 +459,10 @@ impl App {
                     }
                 }
                 self.relayout();
+                self.sync_controller_visibility();
+                if is_active {
+                    self.focus_active_tab();
+                }
                 self.push_state();
             }
         }
@@ -660,7 +671,8 @@ impl App {
     /// Render one of the internal pages the GTK build also has
     /// (about:rustchrome-bookmarks / -extensions).
     fn open_internal_page(&mut self, which: &str) {
-        let Some(wv) = self.tabs.get(self.active).and_then(|t| t.webview.clone()) else {
+        let active = self.active_index();
+        let Some(wv) = self.tabs.get(active).and_then(|t| t.webview.clone()) else {
             return;
         };
         let html = match which {
@@ -673,7 +685,7 @@ impl App {
             "setup" => rc_core::setup::setup_html(&self.prefs),
             _ => return,
         };
-        let idx = self.active;
+        let idx = active;
         self.tabs[idx].is_new_tab = true;
         self.tabs[idx].url.clear();
         self.tabs[idx].wants = Some(String::new());
@@ -897,7 +909,7 @@ impl App {
         if url.is_empty() {
             return;
         }
-        let idx = self.active;
+        let idx = self.active_index();
         if let Some(t) = self.tabs.get(idx) {
             if t.webview.is_none() {
                 if let Some(t) = self.tabs.get_mut(idx) {
@@ -945,16 +957,11 @@ impl App {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
             t.title = title;
         }
-        if self.tabs.get(self.active).map(|t| t.id) == Some(id) {
-            active_title = self.tabs.get(self.active).map(|t| t.title.clone());
+        if self.active_id == Some(id) {
+            active_title = self.tabs.get(self.active_index()).map(|t| t.title.clone());
         }
         if let Some(title) = active_title {
-            let title = if title.is_empty() {
-                "RustChrome".to_string()
-            } else {
-                format!("{title} - RustChrome")
-            };
-            window::set_title(self.hwnd, &title);
+            self.update_window_title(&title);
         }
         self.push_state();
     }
@@ -1083,20 +1090,18 @@ impl App {
         let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
-        self.active = idx;
-        for (i, t) in self.tabs.iter().enumerate() {
-            if let Some(c) = &t.controller {
-                unsafe {
-                    let _ = c.SetIsVisible(i == idx);
-                }
-            }
-        }
+        self.active_id = Some(id);
+        self.sync_controller_visibility();
         if let Some(z) = self.tabs.get(idx).map(|t| t.zoom) {
             if let Some(c) = self.tabs[idx].controller.clone() {
                 unsafe {
                     let _ = c.SetZoomFactor(z);
                 }
             }
+        }
+        self.focus_active_tab();
+        if let Some(title) = self.tabs.get(idx).map(|t| t.title.clone()) {
+            self.update_window_title(&title);
         }
         self.relayout();
         self.push_state();
@@ -1106,6 +1111,7 @@ impl App {
         let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        let closing_active = self.active_id == Some(id);
         let tab = self.tabs.remove(idx);
         if !tab.url.is_empty() {
             self.session.push_closed(&tab.url);
@@ -1116,14 +1122,15 @@ impl App {
             }
         }
         if self.tabs.is_empty() {
-            self.active = 0;
+            self.active_id = None;
             self.new_tab(None, true);
         } else {
-            if self.active >= self.tabs.len() {
-                self.active = self.tabs.len() - 1;
+            if closing_active {
+                self.active_id = Some(self.tabs[idx.min(self.tabs.len() - 1)].id);
             }
-            let id = self.tabs[self.active].id;
-            self.activate(id);
+            if let Some(active_id) = self.active_id {
+                self.activate(active_id);
+            }
         }
         self.persist_session();
         self.push_state();
@@ -1140,7 +1147,7 @@ impl App {
             return;
         }
         let n = self.tabs.len() as i32;
-        let mut i = self.active as i32 + delta;
+        let mut i = self.active_index() as i32 + delta;
         if i < 0 {
             i = n - 1;
         }
@@ -1157,7 +1164,8 @@ impl App {
         let z = z.clamp(0.25, 5.0);
         self.prefs.zoom = z;
         let _ = self.prefs.save();
-        if let Some(t) = self.tabs.get_mut(self.active) {
+        let active_index = self.active_index();
+        if let Some(t) = self.tabs.get_mut(active_index) {
             t.zoom = z;
             if let Some(c) = &t.controller {
                 unsafe {
@@ -1171,7 +1179,11 @@ impl App {
     // -------------------------------------------------------------------- find
 
     fn find(&mut self, text: String, advance: bool) {
-        let Some(wv) = self.tabs.get(self.active).and_then(|t| t.webview.clone()) else {
+        let Some(wv) = self
+            .tabs
+            .get(self.active_index())
+            .and_then(|t| t.webview.clone())
+        else {
             return;
         };
         self.find_last = text.clone();
@@ -1202,7 +1214,11 @@ impl App {
         self.find_count = 0;
         self.find_index = 0;
         self.find_last.clear();
-        if let Some(wv) = self.tabs.get(self.active).and_then(|t| t.webview.clone()) {
+        if let Some(wv) = self
+            .tabs
+            .get(self.active_index())
+            .and_then(|t| t.webview.clone())
+        {
             unsafe {
                 let _ = wv.ExecuteScript(
                     &HSTRING::from("try{CSS.highlights.delete('rc-find')}catch(e){}"),
@@ -1216,7 +1232,7 @@ impl App {
     // -------------------------------------------------------------- bookmarks
 
     fn toggle_bookmark(&mut self) {
-        let Some(t) = self.tabs.get(self.active) else {
+        let Some(t) = self.tabs.get(self.active_index()) else {
             return;
         };
         let url = t.url.clone();
@@ -1252,7 +1268,7 @@ impl App {
         if uri.is_empty() {
             uri = self
                 .tabs
-                .get(self.active)
+                .get(self.active_index())
                 .map(|t| t.url.clone())
                 .unwrap_or_default();
         }
@@ -1536,7 +1552,7 @@ impl App {
             .filter(|u| !u.is_empty())
             .collect();
         self.session.tabs = urls;
-        self.session.active = self.active;
+        self.session.active = self.active_index();
         self.session.dirty = true;
         let _ = self.session.save();
     }
@@ -1551,18 +1567,17 @@ impl App {
         let tabs: Vec<Value> = self
             .tabs
             .iter()
-            .enumerate()
-            .map(|(i, t)| {
+            .map(|t| {
                 json!({
                     "id": t.id,
                     "title": if t.title.is_empty() { "New Tab" } else { t.title.as_str() },
                     "loading": t.loading,
-                    "active": i == self.active,
+                    "active": Some(t.id) == self.active_id,
                 })
             })
             .collect();
 
-        let active = self.tabs.get(self.active);
+        let active = self.tabs.get(self.active_index());
         let (can_back, can_forward, loading) = match active {
             Some(t) => {
                 let (mut b, mut f) = (false, false);
@@ -1790,7 +1805,7 @@ impl App {
                 let _ = wv.Stop();
             }),
             "home" => {
-                let idx = self.active;
+                let idx = self.active_index();
                 self.show_new_tab(idx);
                 self.push_state();
             }
@@ -1810,7 +1825,11 @@ impl App {
             "findclose" => self.close_find(),
             "zoom" => {
                 let delta = msg.value.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let base = self.tabs.get(self.active).map(|t| t.zoom).unwrap_or(1.0);
+                let base = self
+                    .tabs
+                    .get(self.active_index())
+                    .map(|t| t.zoom)
+                    .unwrap_or(1.0);
                 self.set_zoom(base + delta);
             }
             "zoomreset" => self.set_zoom(1.0),
@@ -1897,10 +1916,53 @@ impl App {
     }
 
     fn with_active(&mut self, f: impl FnOnce(&ICoreWebView2)) {
-        if let Some(wv) = self.tabs.get(self.active).and_then(|t| t.webview.clone()) {
+        if let Some(wv) = self
+            .tabs
+            .get(self.active_index())
+            .and_then(|t| t.webview.clone())
+        {
             f(&wv);
         }
         self.push_state();
+    }
+
+    fn active_index(&self) -> usize {
+        self.active_id
+            .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+            .unwrap_or(0)
+    }
+
+    fn sync_controller_visibility(&self) {
+        for tab in &self.tabs {
+            if let Some(controller) = &tab.controller {
+                unsafe {
+                    let _ = controller.SetIsVisible(self.active_id == Some(tab.id));
+                }
+            }
+        }
+    }
+
+    fn paint_loading_placeholder(&self) -> bool {
+        let Some(active) = self.tabs.get(self.active_index()) else {
+            return false;
+        };
+        if active.controller.is_some() {
+            return false;
+        }
+        let top = (self.chrome.as_ref().map(|c| c.height_css).unwrap_or(88.0)
+            * window::dpi_scale(self.hwnd))
+        .round() as i32;
+        window::paint_loading(self.hwnd, top, self.prefs.is_dark());
+        true
+    }
+
+    fn update_window_title(&self, title: &str) {
+        let title = if title.is_empty() {
+            "RustChrome".to_string()
+        } else {
+            format!("{title} - RustChrome")
+        };
+        window::set_title(self.hwnd, &title);
     }
 
     /// Close every tab without recording it or opening a replacement, and
@@ -1929,7 +1991,7 @@ impl App {
             let _ = self.session.save();
         }
         self.discard_tabs();
-        self.active = 0;
+        self.active_id = None;
         self.session = if self.prefs.keep_session {
             SessionState::load()
         } else {
@@ -2022,7 +2084,11 @@ impl App {
                     return true;
                 }
                 0x57 => {
-                    let id = self.tabs.get(self.active).map(|t| t.id).unwrap_or(0);
+                    let id = self
+                        .tabs
+                        .get(self.active_index())
+                        .map(|t| t.id)
+                        .unwrap_or(0);
                     if id != 0 {
                         self.close_tab(id);
                     }
@@ -2052,12 +2118,20 @@ impl App {
                     return true;
                 }
                 PLUS | ADD => {
-                    let base = self.tabs.get(self.active).map(|t| t.zoom).unwrap_or(1.0);
+                    let base = self
+                        .tabs
+                        .get(self.active_index())
+                        .map(|t| t.zoom)
+                        .unwrap_or(1.0);
                     self.set_zoom(base + 0.1);
                     return true;
                 }
                 MINUS | SUB => {
-                    let base = self.tabs.get(self.active).map(|t| t.zoom).unwrap_or(1.0);
+                    let base = self
+                        .tabs
+                        .get(self.active_index())
+                        .map(|t| t.zoom)
+                        .unwrap_or(1.0);
                     self.set_zoom(base - 0.1);
                     return true;
                 }
@@ -2430,6 +2504,13 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             with_app(|a| a.focus_active_tab());
             LRESULT(0)
         }
+        WM_PAINT => {
+            if with_app_value(|a| a.paint_loading_placeholder()).unwrap_or(false) {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+        }
         WM_NEW_IDENTITY => {
             run_new_identity();
             LRESULT(0)
@@ -2461,7 +2542,7 @@ impl App {
     fn focus_active_tab(&mut self) {
         if let Some(c) = self
             .tabs
-            .get(self.active)
+            .get(self.active_index())
             .and_then(|t| t.controller.clone())
         {
             unsafe {

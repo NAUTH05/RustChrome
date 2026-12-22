@@ -9,7 +9,11 @@
 
 use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, RECT};
-use windows::Win32::Graphics::Gdi::{UpdateWindow, COLOR_WINDOW, HBRUSH};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
+    SetBkMode, SetTextColor, UpdateWindow, COLOR_WINDOW, DT_CENTER, DT_SINGLELINE, DT_VCENTER,
+    HBRUSH, HGDIOBJ, PAINTSTRUCT, TRANSPARENT,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -99,6 +103,53 @@ pub fn show(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
+    }
+}
+
+pub fn invalidate(hwnd: HWND) {
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, true);
+    }
+}
+
+pub fn paint_loading(hwnd: HWND, top: i32, dark: bool) {
+    unsafe {
+        let mut paint = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut paint);
+        let (bg, fg) = if dark {
+            (
+                windows::Win32::Foundation::COLORREF(0x00_202124),
+                windows::Win32::Foundation::COLORREF(0x00_E8EAED),
+            )
+        } else {
+            (
+                windows::Win32::Foundation::COLORREF(0x00_FFFFFF),
+                windows::Win32::Foundation::COLORREF(0x00_5F6368),
+            )
+        };
+        let mut rect = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rect);
+        rect.top = rect.top.max(top);
+        let brush = CreateSolidBrush(bg);
+        if !brush.is_invalid() {
+            let _ = FillRect(hdc, &rect, brush);
+        }
+        let _ = SetBkMode(hdc, TRANSPARENT);
+        let _ = SetTextColor(hdc, fg);
+        let mut text: Vec<u16> = "Loading tab…"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let _ = DrawTextW(
+            hdc,
+            &mut text,
+            &mut rect,
+            DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+        );
+        if !brush.is_invalid() {
+            let _ = DeleteObject(HGDIOBJ(brush.0));
+        }
+        let _ = EndPaint(hwnd, &paint);
     }
 }
 

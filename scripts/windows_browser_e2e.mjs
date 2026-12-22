@@ -112,6 +112,11 @@ async function contentTarget() {
 
 const content = () => until("content target", contentTarget);
 
+async function contentTargets() {
+  const uiPage = await uiTarget();
+  return (await targets()).filter((target) => target.id !== uiPage?.id);
+}
+
 async function send(message) {
   return evaluate(
     await ui(),
@@ -226,6 +231,119 @@ try {
   await sleep(1200);
   const stoppedTitle = await evaluate(await content(), "document.title");
   check(stoppedTitle !== "slow-finished", "explicit Stop is not silently retried");
+
+  await navigate(`${base}/ok?tab=original`);
+  await until("original tab page", async () => (await content()).url.includes("/ok?tab=original"));
+  const original = await content();
+  await send({ cmd: "newtab" });
+  const loadingSelection = await until("foreground tab selects and shows loading", async () => {
+    const snapshot = await evaluate(
+      await ui(),
+      `(() => {
+        const tabs = [...document.querySelectorAll("#tabs .tab")];
+        const active = tabs.findIndex(tab => tab.classList.contains("active"));
+        return {
+          ids: tabs.map(tab => Number(tab.dataset.id)),
+          active,
+          spinner: !!tabs[active]?.querySelector(".spinner"),
+          address: document.getElementById("omnibox").value
+        };
+      })()`,
+    );
+    return snapshot.active === 1 && snapshot.spinner ? snapshot : false;
+  });
+  check(
+    loadingSelection.address === "",
+    "new active tab synchronizes the address bar before its controller is ready",
+  );
+  const oldVisibility = await evaluate(original, "document.visibilityState");
+  check(oldVisibility === "hidden", "foreground creation hides the previous WebView immediately");
+
+  const newTarget = await until("new foreground controller", async () => {
+    const pages = await contentTargets();
+    return pages.find((target) => target.id !== original.id && target.id);
+  });
+  await until("new controller visible", async () =>
+    (await evaluate(newTarget, "document.visibilityState")) === "visible");
+  check(
+    (await evaluate(original, "document.visibilityState")) === "hidden",
+    "only the selected controller remains visible after creation",
+  );
+
+  await navigate(`${base}/ok?tab=new`);
+  await until("new tab URL", async () => {
+    const current = (await targets()).find((target) => target.id === newTarget.id);
+    return current?.url.includes("/ok?tab=new");
+  });
+  const synced = await evaluate(
+    await ui(),
+    `({
+      address: document.getElementById("omnibox").value,
+      active: [...document.querySelectorAll("#tabs .tab")].findIndex(t => t.classList.contains("active"))
+    })`,
+  );
+  check(
+    synced.address.includes("/ok?tab=new") && synced.active === 1,
+    "selected content, tab and address bar stay synchronized",
+  );
+
+  await evaluate(
+    await ui(),
+    `document.querySelectorAll("#tabs .tab")[0].click()`,
+  );
+  await until("original tab visible after click", async () =>
+    (await evaluate(original, "document.visibilityState")) === "visible");
+  check(
+    (await evaluate(newTarget, "document.visibilityState")) === "hidden",
+    "switching tabs hides the previous content immediately",
+  );
+
+  for (let index = 0; index < 3; index++) {
+    await send({ cmd: "newtab" });
+    await sleep(40);
+  }
+  const ids = await evaluate(
+    await ui(),
+    `[...document.querySelectorAll("#tabs .tab")].map(t => Number(t.dataset.id))`,
+  );
+  await send({ cmd: "activate", id: ids[2] });
+  await sleep(80);
+  await send({ cmd: "closetab", id: ids[0] });
+  await sleep(120);
+  const activeAfterLeftClose = await evaluate(
+    await ui(),
+    `Number(document.querySelector("#tabs .tab.active")?.dataset.id || 0)`,
+  );
+  check(
+    activeAfterLeftClose === ids[2],
+    "closing a tab left of the active tab preserves the active ID",
+  );
+
+  for (let cycle = 0; cycle < 10; cycle++) {
+    await send({ cmd: "newtab" });
+    await until("rapid tab appears", async () => {
+      const tabs = await evaluate(
+        await ui(),
+        `[...document.querySelectorAll("#tabs .tab")].map(t => Number(t.dataset.id))`,
+      );
+      return tabs.length > 3;
+    });
+    await evaluate(
+      await ui(),
+      `document.querySelector("#tabs .tab:last-child .close").click()`,
+    );
+  }
+  await sleep(500);
+  const visibleCount = await (async () => {
+    let visible = 0;
+    for (const target of await contentTargets()) {
+      try {
+        if ((await evaluate(target, "document.visibilityState")) === "visible") visible++;
+      } catch {}
+    }
+    return visible;
+  })();
+  check(visibleCount === 1, "rapid create/close leaves exactly one visible content controller", `visible=${visibleCount}`);
 } catch (error) {
   failed++;
   console.error(`FAIL ${error.message}`);
