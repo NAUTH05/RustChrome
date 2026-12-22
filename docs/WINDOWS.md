@@ -68,7 +68,8 @@ Tabs (new, close, reopen, Ctrl+Tab cycling), omnibox that normalises input the
 same way the Linux build does, back/forward/reload/stop, per-tab zoom, find in
 page with match counts, bookmarks with a bar, downloads with progress and a
 "Show" action, light/dark themes, force-dark pages, settings, userscripts,
-new-identity, and a clean shutdown that clears browsing data before exiting.
+new-identity, and a clean shutdown that, in a Private Session, clears browsing
+data before exiting.
 
 ## Where your data lives
 
@@ -77,13 +78,22 @@ new-identity, and a clean shutdown that clears browsing data before exiting.
 | `%LOCALAPPDATA%\RustChrome\prefs.json` | settings |
 | `%LOCALAPPDATA%\RustChrome\bookmarks.json` | bookmarks |
 | `%LOCALAPPDATA%\RustChrome\userscripts\` | `.js` files injected into every page |
-| `%LOCALAPPDATA%\RustChrome\UserData\` | WebView2 profile (only used when "keep session data" is on) |
+| `%LOCALAPPDATA%\RustChrome\UserData\` | WebView2 user-data folder containing the isolated Standard and InPrivate profiles |
 | `%USERPROFILE%\Downloads` | downloads |
 
 ## Privacy model on Windows
 
-By default every tab is created with `IsInPrivateModeEnabled`, so cookies and
-site data never touch disk and a crash cannot leak a session. On top of that:
+**Session modes.** "Clear data on exit: on" is a Private Session and "off" is a
+Standard Session; they are one setting. A Standard Session keeps cookies,
+localStorage and IndexedDB across restarts. Cookies without an expiry date and
+`sessionStorage` still end when the browser closes, so sites that rely on them
+ask you to sign in again. Switching modes closes every tab and starts blank.
+Standard and Private profiles are isolated: exiting Private Session only clears
+the Private profile and never deletes a saved Standard login.
+
+By default every tab is created with `IsInPrivateModeEnabled`; its cookies and
+site data are separate from Standard Session and cleared before a clean exit.
+On top of that:
 
 * strict tracking prevention (WebView2's highest level);
 * all permission requests denied (12 kinds: microphone, camera, geolocation,
@@ -95,7 +105,8 @@ site data never touch disk and a crash cannot leak a session. On top of that:
   count, memory, language, UTC clock, canvas readback noise, WebGL context denied
   and renderer strings masked, `RTCPeerConnection` removed, `userAgentData`
   pinned;
-* "New identity" clears the profile and restarts with one tab.
+* "New identity" asks for confirmation, clears only the active session profile,
+  and restarts with one tab.
 
 ### Honest limitations vs the Linux build
 

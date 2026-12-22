@@ -138,6 +138,13 @@ jobs:
           if (-not (Test-Path smoke.txt)) { Write-Host "::error::no smoke result file"; exit 1 }
           if (-not (Select-String -Path smoke.txt -Pattern '^OK')) { Write-Host "::error::navigation did not complete"; exit 1 }
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Session persistence and shutdown regression test
+        run: node scripts/session_e2e.mjs target\release\rustchrome.exe
+
       - name: Privacy probe (two fresh sessions)
         shell: powershell
         run: |

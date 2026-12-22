@@ -137,15 +137,21 @@ impl App {
     ) -> Self {
         let runtime = webview::runtime_version().unwrap_or_else(|| "unknown".into());
         let ua = privacy::user_agent(&runtime);
+        let prefs = Prefs::load();
+        let session = if prefs.keep_session {
+            SessionState::load()
+        } else {
+            SessionState::default()
+        };
         Self {
             hwnd,
             env,
-            prefs: Prefs::load(),
+            prefs,
             chrome: None,
             tabs: Vec::new(),
             active: 0,
             next_id: 1,
-            session: SessionState::load(),
+            session,
             tab_search_open: false,
             tab_search_query: String::new(),
             sites: features::load_sites(),
@@ -184,7 +190,11 @@ impl App {
     /// badly, the tabs it had are restored first.
     pub fn boot(&mut self) {
         let prev = self.session.clone();
-        if self.compat.is_none() && self.prefs.restore_session && features::crashed(&prev) {
+        if self.compat.is_none()
+            && self.prefs.keep_session
+            && self.prefs.restore_session
+            && features::crashed(&prev)
+        {
             self.trace(&format!(
                 "restoring {} tab(s) after a crash",
                 prev.tabs.len()
@@ -200,8 +210,10 @@ impl App {
         window::apply_frame_theme(self.hwnd, self.prefs.is_dark());
         let env = self.env.clone();
         let hwnd = self.hwnd;
-        let in_private = !self.prefs.keep_session;
-        let r = webview::create_controller(&env, hwnd, in_private, move |res| {
+        // The UI webview always uses the persistent profile: it outlives every
+        // tab, so shutdown and New identity can reach the stored data through
+        // it even in a Private Session.
+        let r = webview::create_controller(&env, hwnd, false, move |res| {
             with_app(|a| a.on_chrome_ready(res));
         });
         if let Err(e) = r {
@@ -381,6 +393,12 @@ impl App {
     fn on_controller(&mut self, id: u64, res: Result<webview::Created, String>) {
         self.trace(&format!("tab {id} controller: ok={}", res.is_ok()));
         let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+            // The tab was closed while its controller was still being created.
+            if let Ok(created) = res {
+                unsafe {
+                    let _ = created.controller.Close();
+                }
+            }
             return;
         };
         match res {
@@ -1506,15 +1524,16 @@ impl App {
     /// bytes) and called on every change, which is what makes crash recovery
     /// accurate without a timer.
     fn persist_session(&mut self) {
+        if !self.prefs.keep_session {
+            self.session = SessionState::default();
+            return;
+        }
         let urls: Vec<String> = self
             .tabs
             .iter()
             .map(|t| t.url.clone())
             .filter(|u| !u.is_empty())
             .collect();
-        if urls.is_empty() {
-            return;
-        }
         self.session.tabs = urls;
         self.session.active = self.active;
         self.session.dirty = true;
@@ -1798,9 +1817,13 @@ impl App {
             "setpref" => {
                 let key = msg.key.unwrap_or_default();
                 if let Some(v) = msg.value {
+                    let kept = self.prefs.keep_session;
                     if self.prefs.set_json(&key, &v) {
                         let _ = self.prefs.save();
                         self.apply_pref_side_effects(&key);
+                        if kept != self.prefs.keep_session {
+                            self.switch_session_mode(kept);
+                        }
                         self.push_state();
                     }
                 }
@@ -1850,7 +1873,11 @@ impl App {
                 }
                 self.push_state();
             }
-            "newidentity" => self.new_identity(),
+            // Deferred: clearing waits for completions, which WebView2 does
+            // not deliver while one of its event handlers is still running.
+            "newidentity" => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_NEW_IDENTITY, WPARAM(0), LPARAM(0));
+            },
             "focusurl" => {
                 if let Some(ch) = &self.chrome {
                     unsafe {
@@ -1860,12 +1887,10 @@ impl App {
                     }
                 }
             }
-            "quit" => {
-                self.closing = true;
-                unsafe {
-                    let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-                }
-            }
+            // `closing` is left to WM_CLOSE, which runs the shutdown sequence.
+            "quit" => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
             _ => {}
         }
     }
@@ -1877,43 +1902,86 @@ impl App {
         self.push_state();
     }
 
-    fn new_identity(&mut self) {
-        // A new identity means a new canvas key as well as fresh storage.
-        self.seed.rotate();
-        // Close every tab, drop the closed-tab list, clear data, start fresh.
-        let ids: Vec<u64> = self.tabs.iter().map(|t| t.id).collect();
-        for id in ids {
-            self.close_tab(id);
+    /// Close every tab without recording it or opening a replacement, and
+    /// return the URLs they were showing (empty for internal pages).
+    fn discard_tabs(&mut self) -> Vec<(String, f64)> {
+        std::mem::take(&mut self.tabs)
+            .into_iter()
+            .map(|t| {
+                if let Some(c) = &t.controller {
+                    unsafe {
+                        let _ = c.Close();
+                    }
+                }
+                (t.url, t.zoom)
+            })
+            .collect()
+    }
+
+    /// A tab's profile is fixed when it is created. Switching mode closes all
+    /// tabs and starts blank so Private URLs can never flow into the Standard
+    /// session history (or vice versa).
+    fn switch_session_mode(&mut self, old_keep_session: bool) {
+        if old_keep_session {
+            self.session.dirty = false;
+            self.session.tabs.clear();
+            let _ = self.session.save();
         }
+        self.discard_tabs();
+        self.active = 0;
+        self.session = if self.prefs.keep_session {
+            SessionState::load()
+        } else {
+            SessionState::default()
+        };
+        self.new_tab(None, true);
+        self.notice = Some(if self.prefs.keep_session {
+            "Standard Session: logins are kept; a new tab is ready".into()
+        } else {
+            "Private Session: tabs closed; browsing data is isolated".into()
+        });
+    }
+
+    /// The part of New identity that follows the wipe: forget what the closed
+    /// tabs showed and start over.
+    fn reset_identity(&mut self) {
         self.session.closed.clear();
+        self.session.tabs.clear();
+        if self.prefs.keep_session {
+            self.session.dirty = false;
+            let _ = self.session.save();
+        }
         self.bookmarks = store::load_bookmarks();
         self.downloads.clear();
         self.find_open = false;
-        self.clear_browsing_data();
         self.new_tab(None, true);
         self.push_state();
     }
 
-    fn clear_browsing_data(&self) {
-        let Some(wv) = self.tabs.first().and_then(|t| t.webview.clone()) else {
-            return;
-        };
-        unsafe {
-            if let Ok(w13) = wv.cast::<ICoreWebView2_13>() {
-                if let Ok(p) = w13.Profile() {
-                    if let Ok(p2) = p.cast::<ICoreWebView2Profile2>() {
-                        let (tx, rx) = std::sync::mpsc::channel::<()>();
-                        let h = ClearBrowsingDataCompletedHandler::create(Box::new(move |_hr| {
-                            let _ = tx.send(());
-                            Ok(())
-                        }));
-                        if p2.ClearBrowsingDataAll(&h).is_ok() {
-                            pump_until(rx, Duration::from_secs(2));
-                        }
-                    }
-                }
+    /// One handle for the requested mode. The persistent UI profile is never
+    /// included in Private cleanup.
+    fn profiles(&self, in_private: bool) -> Vec<ICoreWebView2Profile> {
+        let mut found: Vec<ICoreWebView2Profile> = Vec::new();
+        let webviews = self
+            .chrome
+            .iter()
+            .map(|c| &c.webview)
+            .chain(self.tabs.iter().filter_map(|t| t.webview.as_ref()));
+        for wv in webviews {
+            let Ok(profile) = wv
+                .cast::<ICoreWebView2_13>()
+                .and_then(|w| unsafe { w.Profile() })
+            else {
+                continue;
+            };
+            let mut actual_private = BOOL(0);
+            let _ = unsafe { profile.IsInPrivateModeEnabled(&mut actual_private) };
+            if actual_private.as_bool() == in_private {
+                found.push(profile);
+                break;
             }
         }
+        found
     }
 
     // ---------------------------------------------------------------- keyboard
@@ -2264,6 +2332,11 @@ fn pump_until(rx: std::sync::mpsc::Receiver<()>, timeout: Duration) {
         let mut msg = MSG::default();
         unsafe {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    // Hand it back to the main loop, or the process never exits.
+                    PostQuitMessage(msg.wParam.0 as i32);
+                    return;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
                 if rx.try_recv().is_ok() {
@@ -2275,7 +2348,45 @@ fn pump_until(rx: std::sync::mpsc::Receiver<()>, timeout: Duration) {
     }
 }
 
+/// Wipe all browsing data of each profile, waiting at most `timeout` for each.
+fn clear_profiles(profiles: &[ICoreWebView2Profile], timeout: Duration) {
+    for p in profiles {
+        let Ok(p2) = p.cast::<ICoreWebView2Profile2>() else {
+            continue;
+        };
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let h = ClearBrowsingDataCompletedHandler::create(Box::new(move |_hr| {
+            let _ = tx.send(());
+            Ok(())
+        }));
+        if unsafe { p2.ClearBrowsingDataAll(&h) }.is_ok() {
+            pump_until(rx, timeout);
+        }
+    }
+}
+
 // ------------------------------------------------------------- window messages
+
+const WM_NEW_IDENTITY: u32 = WM_APP + 1;
+
+/// Wipe every profile, close every tab and start fresh.
+fn run_new_identity() {
+    let in_private = with_app_value(|a| !a.prefs.keep_session).unwrap_or(false);
+    let profiles = with_app_value(|a| {
+        // A new identity means a new canvas key as well as fresh storage.
+        a.seed.rotate();
+        a.profiles(in_private)
+    })
+    .unwrap_or_default();
+    // Clear while the tabs are open (the only way to reach an InPrivate
+    // profile), then once more in case a page wrote data while closing.
+    clear_profiles(&profiles, Duration::from_secs(3));
+    with_app(|a| {
+        a.discard_tabs();
+    });
+    clear_profiles(&profiles, Duration::from_secs(3));
+    with_app(|a| a.reset_identity());
+}
 
 pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
@@ -2289,6 +2400,10 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         }
         WM_SETFOCUS => {
             with_app(|a| a.focus_active_tab());
+            LRESULT(0)
+        }
+        WM_NEW_IDENTITY => {
+            run_new_identity();
             LRESULT(0)
         }
         WM_CLOSE => {
@@ -2328,9 +2443,10 @@ impl App {
     }
 }
 
-/// Close controllers, clear browsing data (bounded), then destroy the window.
+/// Clear browsing data if this is a Private Session (bounded), close the
+/// controllers, then destroy the window.
 fn run_shutdown(hwnd: HWND) {
-    let mut profile: Option<ICoreWebView2Profile> = None;
+    let mut profiles: Vec<ICoreWebView2Profile> = Vec::new();
     let mut controllers: Vec<ICoreWebView2Controller> = Vec::new();
 
     with_app(|a| {
@@ -2339,34 +2455,22 @@ fn run_shutdown(hwnd: HWND) {
                 controllers.push(c.clone());
             }
         }
-        if let Some(wv) = a.tabs.first().and_then(|t| t.webview.clone()) {
-            if let Ok(w13) = wv.cast::<ICoreWebView2_13>() {
-                profile = unsafe { w13.Profile().ok() };
-            }
+        if a.prefs.clears_data_on_exit() {
+            profiles = a.profiles(true);
         }
     });
 
-    if let Some(p) = profile {
-        if let Ok(p2) = p.cast::<ICoreWebView2Profile2>() {
-            let (tx, rx) = std::sync::mpsc::channel::<()>();
-            unsafe {
-                let h = ClearBrowsingDataCompletedHandler::create(Box::new(move |_hr| {
-                    let _ = tx.send(());
-                    Ok(())
-                }));
-                if p2.ClearBrowsingDataAll(&h).is_ok() {
-                    pump_until(rx, Duration::from_secs(3));
-                }
-            }
-        }
-    }
+    // Pumped outside the App borrow so pending callbacks are still delivered.
+    clear_profiles(&profiles, Duration::from_secs(3));
 
     // A clean exit: the session is no longer "dirty", so the next start does
     // not treat this as a crash.
     with_app(|a| {
-        a.session.dirty = false;
-        a.session.tabs.clear();
-        let _ = a.session.save();
+        if a.prefs.keep_session {
+            a.session.dirty = false;
+            a.session.tabs.clear();
+            let _ = a.session.save();
+        }
     });
 
     for c in controllers {

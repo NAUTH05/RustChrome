@@ -24,11 +24,11 @@ test harness that measures what a page can see.
 | Cookies / third-party storage | `NoThirdParty` accept policy + ITP enabled | tracking prevention: strict |
 | DNS prefetch | `enable-dns-prefetching(false)` | `--dns-prefetch-disable` |
 | Hyperlink auditing (`ping`) | `enable-hyperlink-auditing(false)` | `--no-pings` |
-| Session cleanup | **ephemeral WebKit context**: nothing is written to disk at all | InPrivate profile per tab + `ClearBrowsingDataAll` on exit |
-| Local storage / IndexedDB / service workers | in memory only (ephemeral) | in the in-private profile, cleared on exit |
-| Cache | memory only | disk cache in the profile, cleared on exit |
+| Session cleanup | **ephemeral WebKit context**: nothing is written to disk at all | Private Session: only the InPrivate profile is cleared on exit. Standard Session: data is kept |
+| Local storage / IndexedDB / service workers | in memory only (ephemeral) | Private Session: in the in-private profile, cleared on exit |
+| Cache | memory only | Private Session: disk cache in the profile, cleared on exit |
 | Tracking behaviour | ITP; no per-request counts available | Microsoft's tracking-prevention list; no counts available |
-| New identity | clears data, closes every tab, **rotates the canvas seed** | same |
+| New identity | clears only the active session, closes every tab, **rotates the canvas seed** | same |
 
 ### Deliberate design decisions
 

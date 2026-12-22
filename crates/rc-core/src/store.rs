@@ -44,6 +44,7 @@ pub struct Prefs {
     pub find_case: bool,
     pub zoom: f64,
     /// Clear the web data store when the window closes (Private Session).
+    /// Always the inverse of `keep_session`; see [`Prefs::clears_data_on_exit`].
     pub autoclear: bool,
     /// The in-browser first-run setup page has been shown.
     pub setup_seen: bool,
@@ -91,10 +92,16 @@ impl Prefs {
     }
 
     pub fn load() -> Self {
-        let mut p: Prefs = std::fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        std::fs::read_to_string(Self::path())
+            .map(|s| Self::from_json(&s))
+            .unwrap_or_default()
+    }
+
+    /// Parse and repair a stored preferences file.
+    pub fn from_json(s: &str) -> Self {
+        let mut p: Prefs = serde_json::from_str(s).unwrap_or_default();
+        // Older files could hold contradicting values; the session mode wins.
+        p.autoclear = !p.keep_session;
         if !SEARCH_ENGINES.iter().any(|e| e.0 == p.engine) {
             p.engine = SEARCH_ENGINES[0].0.to_string();
         }
@@ -125,6 +132,17 @@ impl Prefs {
     /// the registry falls back to the default for unknown ids.
     pub fn palette(&self) -> crate::themes::Palette {
         crate::themes::resolve(&self.theme).palette
+    }
+
+    /// Whether browsing data (cookies, site storage, cache) must be wiped when
+    /// the browser exits. Only a Private Session does that.
+    pub fn clears_data_on_exit(&self) -> bool {
+        !self.keep_session
+    }
+
+    fn set_keep_session(&mut self, keep: bool) {
+        self.keep_session = keep;
+        self.autoclear = !keep;
     }
 
     /// Read one setting by the name the UI uses. `None` means "no such key",
@@ -165,7 +183,7 @@ impl Prefs {
             "force_dark" => self.force_dark = value.as_bool().unwrap_or(self.force_dark),
             "antifp" => self.antifp = value.as_bool().unwrap_or(self.antifp),
             "strict" => self.strict = value.as_bool().unwrap_or(self.strict),
-            "keep_session" => self.keep_session = value.as_bool().unwrap_or(self.keep_session),
+            "keep_session" => self.set_keep_session(value.as_bool().unwrap_or(self.keep_session)),
             "restore_session" => {
                 self.restore_session = value.as_bool().unwrap_or(self.restore_session)
             }
@@ -173,7 +191,7 @@ impl Prefs {
                 self.show_bookmarks = value.as_bool().unwrap_or(self.show_bookmarks)
             }
             "find_case" => self.find_case = value.as_bool().unwrap_or(self.find_case),
-            "autoclear" => self.autoclear = value.as_bool().unwrap_or(self.autoclear),
+            "autoclear" => self.set_keep_session(!value.as_bool().unwrap_or(self.autoclear)),
             "engine" => {
                 if let Some(id) = value.as_str() {
                     if SEARCH_ENGINES.iter().any(|e| e.0 == id) {
@@ -363,6 +381,43 @@ mod tests {
         let s = serde_json::to_string(&p).unwrap();
         let back: Prefs = serde_json::from_str(&s).unwrap();
         assert!(!back.autoclear);
+    }
+
+    #[test]
+    fn only_a_private_session_clears_data_on_exit() {
+        let mut p = Prefs::default();
+        assert!(p.clears_data_on_exit(), "Private Session is the default");
+        p.set_json("keep_session", &serde_json::json!(true));
+        assert!(!p.clears_data_on_exit());
+    }
+
+    #[test]
+    fn session_mode_and_clear_on_exit_stay_in_sync() {
+        let mut p = Prefs::default();
+        for (key, value, keep) in [
+            ("keep_session", true, true),
+            ("keep_session", false, false),
+            ("autoclear", false, true),
+            ("autoclear", true, false),
+        ] {
+            p.set_json(key, &serde_json::json!(value));
+            assert_eq!(
+                (p.keep_session, p.autoclear),
+                (keep, !keep),
+                "{key}={value}"
+            );
+        }
+    }
+
+    #[test]
+    fn stored_session_mode_survives_and_repairs_stale_autoclear() {
+        // v0.2.5 wrote both values as true for a Standard Session.
+        let p = Prefs::from_json(r#"{"keep_session":true,"autoclear":true}"#);
+        assert!(p.keep_session && !p.autoclear);
+        let p = Prefs::from_json(r#"{"keep_session":false,"autoclear":false}"#);
+        assert!(!p.keep_session && p.autoclear);
+        let p = Prefs::from_json("not json");
+        assert!(p.clears_data_on_exit());
     }
 
     #[test]

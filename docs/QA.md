@@ -89,10 +89,10 @@ Reported honestly. Nothing here is a roadmap promise.
 1. **Linux ignores per-site permission rules.** The rules are stored and the
    Windows shell enforces them; the GTK shell still denies every permission
    request unconditionally.
-2. **Linux has no settings UI for session mode or site rules.** Search engines are
-   selectable from the main menu (persisted in `prefs.json`); the session-mode and
-   site-rule preferences are read but have no control, so in practice Linux is
-   always a Private Session.
+2. **Linux has no settings UI for site rules, and only a partial one for session
+   mode.** The "Clear data on exit" menu item selects the session mode, which
+   takes full effect at the next launch. Site-rule preferences are read but have
+   no control.
 3. **Recently-closed depth differs.** 20 entries in the shared core, 10 in the
    GTK shell's own list.
 4. **Linux downloads have no manager.** A completion dialog only: no list, no
@@ -101,9 +101,9 @@ Reported honestly. Nothing here is a roadmap promise.
    title, but a tab switch does not refresh it until the next title change.
 6. **No "restore session?" prompt.** Crash recovery is silent: if the last run
    ended badly and restore is enabled, the tabs come back without asking.
-7. **Private Session on Windows is InPrivate tabs, not an ephemeral profile.**
-   Page data is not persisted, but the user-data folder still exists on disk
-   with its cache and GPU caches.
+7. **Private Session on Windows is an isolated InPrivate profile, not the
+   Linux-style ephemeral context.** Private data is cleared on exit, while
+   the separate Standard profile is never touched by Private cleanup.
 8. **Bookmarks are flat.** No folders in the UI, no drag and drop, no "save as"
    for export.
 

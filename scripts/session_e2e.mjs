@@ -1,0 +1,281 @@
+// Session persistence regression test for the Windows build (Node 22+).
+//
+//   node scripts/session_e2e.mjs [path\to\rustchrome.exe]
+//
+// Drives the real executable over the DevTools protocol against a throwaway
+// %LOCALAPPDATA%, restarting it between steps. Close RustChrome first: it only
+// allows one instance.
+
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const exe = resolve(process.argv[2] ?? "target/release/rustchrome.exe");
+const root = mkdtempSync(join(tmpdir(), "rc-session-"));
+const dataDir = join(root, "RustChrome");
+mkdirSync(dataDir);
+
+const server = createServer((_req, res) => {
+  res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+  res.end("<!doctype html><title>session test</title>");
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const site = `http://127.0.0.1:${server.address().port}/`;
+const debugPort = 9000 + Math.floor(Math.random() * 900);
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function until(what, fn, timeout = 30000) {
+  const end = Date.now() + timeout;
+  let last;
+  while (Date.now() < end) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch (e) {
+      last = e;
+    }
+    await sleep(100);
+  }
+  throw new Error(`timed out waiting for ${what}${last ? `: ${last.message}` : ""}`);
+}
+
+async function evaluate(target, expression) {
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  try {
+    return await new Promise((ok, fail) => {
+      const timer = setTimeout(() => fail(new Error("evaluate timed out")), 5000);
+      ws.onerror = () => fail(new Error("DevTools socket error"));
+      ws.onopen = () =>
+        ws.send(JSON.stringify({
+          id: 1,
+          method: "Runtime.evaluate",
+          params: { expression, awaitPromise: true, returnByValue: true },
+        }));
+      ws.onmessage = (m) => {
+        const reply = JSON.parse(m.data);
+        if (reply.id !== 1) return;
+        clearTimeout(timer);
+        const bad = reply.error ?? reply.result.exceptionDetails;
+        bad ? fail(new Error(JSON.stringify(bad))) : ok(reply.result.result.value);
+      };
+    });
+  } finally {
+    ws.close();
+  }
+}
+
+const targets = async () =>
+  (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()).filter((t) => t.type === "page");
+
+async function uiTarget() {
+  for (const t of await targets()) {
+    if (await evaluate(t, "!!document.getElementById('omnibox')")) return t;
+  }
+}
+
+const siteTarget = () =>
+  until("the test page", async () => {
+    const t = (await targets()).find((x) => x.url === site);
+    return t && (await evaluate(t, "document.readyState === 'complete'")) && t;
+  });
+
+let child;
+
+async function launch(keepSession) {
+  if (keepSession !== undefined) {
+    writeFileSync(
+      join(dataDir, "prefs.json"),
+      JSON.stringify({ keep_session: keepSession, setup_seen: true }),
+    );
+  }
+  child = spawn(exe, [], {
+    env: {
+      ...process.env,
+      LOCALAPPDATA: root,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}`,
+    },
+  });
+  await until("the browser UI", uiTarget);
+}
+
+const send = async (msg) =>
+  evaluate(await until("the browser UI", uiTarget), `window.chrome.webview.postMessage(${JSON.stringify(msg)})`);
+
+async function visit() {
+  await until("the test page to open", async () => {
+    if ((await targets()).some((t) => t.url === site)) return true;
+    await send({ cmd: "navigate", text: site });
+    await sleep(500);
+  });
+  return siteTarget();
+}
+
+const DB = `new Promise((ok, fail) => {
+  const r = indexedDB.open("rc", 1);
+  r.onupgradeneeded = () => r.result.createObjectStore("s");
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => fail(r.error);
+})`;
+
+async function writeData() {
+  await evaluate(await visit(), `(async () => {
+    document.cookie = "login=yes; max-age=3600; path=/";
+    localStorage.setItem("login", "yes");
+    const db = await ${DB};
+    await new Promise((ok) => {
+      const tx = db.transaction("s", "readwrite");
+      tx.objectStore("s").put("yes", "login");
+      tx.oncomplete = ok;
+    });
+    db.close();
+  })()`);
+}
+
+async function readData() {
+  return evaluate(await visit(), `(async () => {
+    const db = await ${DB};
+    const idb = await new Promise((ok) => {
+      const r = db.transaction("s").objectStore("s").get("login");
+      r.onsuccess = () => ok(r.result === "yes");
+    });
+    db.close();
+    return [document.cookie.includes("login=yes"), localStorage.getItem("login") === "yes", idb].join();
+  })()`);
+}
+
+const webviewProcesses = () =>
+  execFileSync("powershell", [
+    "-NoProfile",
+    "-Command",
+    `@(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -like '*${root.split("\\").pop()}*' }).Count`,
+  ]).toString().trim();
+
+// "window" is the title-bar close button, "menu" is Quit in the browser menu.
+async function close(how = "window") {
+  if (how === "menu") {
+    await send({ cmd: "quit" }).catch(() => {});
+  } else {
+    execFileSync("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${child.pid}).CloseMainWindow() | Out-Null`]);
+  }
+  await until("RustChrome to exit", () => child.exitCode !== null);
+  // The engine writes to disk from its own processes.
+  await until("WebView2 to exit", () => webviewProcesses() === "0");
+}
+
+const KEPT = "true,true,true";
+const GONE = "false,false,false";
+let failed = 0;
+
+async function expectData(expected, label) {
+  const got = await readData();
+  const ok = got === expected;
+  if (!ok) failed++;
+  console.log(`${ok ? "ok  " : "FAIL"} ${label} (cookie,localStorage,indexedDB = ${got})`);
+}
+
+try {
+  await launch(true);
+  await writeData();
+  await close();
+  await launch();
+  await expectData(KEPT, "Standard: data survives closing the window");
+  await close("menu");
+  await launch();
+  await expectData(KEPT, "Standard: data survives menu Quit");
+  await close();
+
+  for (const how of ["window", "menu"]) {
+    await launch(true);
+    await writeData();
+    await close();
+    await launch(false);
+    await close(how);
+    await launch(true);
+    await expectData(KEPT, `Private: exit by ${how} preserves Standard data`);
+    await close();
+  }
+
+  await launch(false);
+  await writeData();
+  await expectData(KEPT, "Private: data is usable during the run");
+  await close();
+  await launch();
+  await expectData(GONE, "Private: nothing survives a restart");
+  await close();
+
+  await launch(true);
+  await expectData(KEPT, "Standard: prior Standard data remains while Private was used");
+  await close();
+  const standardSnapshot = JSON.parse(readFileSync(join(dataDir, "session.json"), "utf8"));
+  await launch(false);
+  await visit();
+  const duringPrivate = JSON.parse(readFileSync(join(dataDir, "session.json"), "utf8"));
+  await close();
+  const afterPrivate = JSON.parse(readFileSync(join(dataDir, "session.json"), "utf8"));
+  const sessionUnchanged =
+    JSON.stringify(duringPrivate) === JSON.stringify(standardSnapshot) &&
+    JSON.stringify(afterPrivate) === JSON.stringify(standardSnapshot);
+  if (!sessionUnchanged) failed++;
+  console.log(`${sessionUnchanged ? "ok  " : "FAIL"} Private: session metadata is not persisted`);
+
+  await launch(false);
+  await send({ cmd: "setpref", key: "autoclear", value: false });
+  await sleep(1000);
+  await writeData();
+  await close();
+  const saved = JSON.parse(readFileSync(join(dataDir, "prefs.json"), "utf8"));
+  const synced = saved.keep_session === true && saved.autoclear === false;
+  if (!synced) failed++;
+  console.log(`${synced ? "ok  " : "FAIL"} Clear data on exit off selects Standard Session`);
+  await launch();
+  await expectData(KEPT, "Private to Standard: open tabs move to the persistent profile");
+
+  await send({ cmd: "setpref", key: "keep_session", value: false });
+  await sleep(1000);
+  await expectData(GONE, "Standard to Private: open tabs move to the InPrivate profile");
+  await close();
+  await launch(true);
+  await expectData(KEPT, "Standard to Private: exit preserves the Standard profile");
+  await close();
+
+  await launch(true);
+  await writeData();
+  await send({ cmd: "newidentity" });
+  await until("New identity to close the tab", async () => !(await targets()).some((t) => t.url === site), 4000);
+  await expectData(GONE, "Standard: New identity wipes Standard data");
+  await close();
+  await launch(true);
+  await expectData(GONE, "Standard: data stays wiped after New identity");
+  await close();
+
+  await launch(true);
+  await writeData();
+  await close();
+  await launch(false);
+  await writeData();
+  await send({ cmd: "newidentity" });
+  await until("Private New identity to close the tab", async () => !(await targets()).some((t) => t.url === site), 4000);
+  await expectData(GONE, "Private: New identity wipes Private data");
+  await close();
+  await launch(true);
+  await expectData(KEPT, "Private: New identity preserves Standard data");
+  await close();
+} catch (e) {
+  failed++;
+  console.error(`FAIL ${e.message}`);
+} finally {
+  if (child && child.exitCode === null) child.kill();
+  server.close();
+  await sleep(1000);
+  try {
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch {
+    console.warn(`could not remove ${root}`);
+  }
+}
+
+console.log(failed ? `${failed} check(s) failed` : "all session checks passed");
+process.exit(failed ? 1 : 0);

@@ -277,7 +277,7 @@
   <button class="item" data-act="page-privacy"><span>Privacy</span></button>
   <button class="item" data-act="downloads"><span>Downloads</span><span class="key" id="dlcount"></span></button>
   <div class="sep"></div>
-  <button class="item" data-act="newidentity"><span>New identity (clear cookies + site data)</span></button>
+  <button class="item" data-act="newidentity"><span>New identity (current session only)</span></button>
   <button class="item" data-act="clear-on-exit"><span id="clearlabel">Clear data on exit: on</span></button>
   <div class="sep"></div>
   <button class="item" data-act="antifp"><span id="fplabel">Anti-fingerprinting: on</span></button>
@@ -310,7 +310,7 @@
   </div>
 
   <div class="row">
-    <div><div class="label">Session</div><div class="hint">Private keeps nothing on disk; Standard keeps cookies and logins between launches (new tabs)</div></div>
+    <div><div class="label">Session</div><div class="hint">Private and Standard are isolated; switching closes every tab and starts blank</div></div>
     <select id="session-mode">
       <option value="private">Private</option>
       <option value="standard">Standard</option>
@@ -736,8 +736,20 @@
     "page-extensions": () => post({ cmd: "page", which: "extensions" }),
     "page-privacy": () => post({ cmd: "page", which: "privacy" }),
     downloads: () => openPanel("panel-downloads"),
-    newidentity: () => { if (confirm("Clear cookies and site data and close every tab?")) post({ cmd: "newidentity" }); },
-    "clear-on-exit": () => post({ cmd: "setpref", key: "keep_session", value: !state.prefs.keep_session }),
+    newidentity: () => {
+      const mode = state.prefs.keep_session ? "Standard" : "Private";
+      const other = state.prefs.keep_session ? "Private data stays untouched." : "Standard logins stay untouched.";
+      if (confirm(`Clear only ${mode} Session cookies/site data and close every tab?\n\n${other}\nBookmarks, settings and downloaded files stay.`)) {
+        post({ cmd: "newidentity" });
+      }
+    },
+    "clear-on-exit": () => {
+      const keep = !state.prefs.keep_session;
+      const mode = keep ? "Standard" : "Private";
+      if (confirm(`Switch to ${mode} Session and close every tab?\n\nStored data from the other session is not copied or cleared.`)) {
+        post({ cmd: "setpref", key: "keep_session", value: keep });
+      }
+    },
     antifp: () => post({ cmd: "setpref", key: "antifp", value: !state.prefs.antifp }),
     forcedark: () => post({ cmd: "setpref", key: "force_dark", value: !state.prefs.force_dark }),
     theme: () => {
@@ -799,7 +811,13 @@
     template: $("eng-template").value
   }));
   $("session-mode").addEventListener("change", (e) => {
-    post({ cmd: "setpref", key: "keep_session", value: e.target.value === "standard" });
+    const keep = e.target.value === "standard";
+    const mode = keep ? "Standard" : "Private";
+    if (confirm(`Switch to ${mode} Session and close every tab?\n\nStored data from the other session is not copied or cleared.`)) {
+      post({ cmd: "setpref", key: "keep_session", value: keep });
+    } else {
+      e.target.value = state.prefs.keep_session ? "standard" : "private";
+    }
   });
 
   function openFind() {

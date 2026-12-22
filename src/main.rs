@@ -1047,16 +1047,17 @@ impl App {
         }
 
         {
+            let a = self.rc();
             self.window.connect_delete_event(move |w, _| {
-                let keep = rc_core::store::Prefs::load().keep_session;
-                if !keep && get_pref("autoclear").unwrap_or(true) {
+                if rc_core::store::Prefs::load().clears_data_on_exit() {
                     w.hide();
-                    clear_session_data(|| {
-                        mark_session_clean();
+                    let ctx = a.ctx.clone();
+                    clear_session_data(ctx, || {
                         std::process::exit(0);
                     });
                     return gtk::glib::Propagation::Stop;
                 }
+                mark_session_clean();
                 gtk::glib::Propagation::Proceed
             });
         }
@@ -1088,7 +1089,9 @@ impl App {
                         a.with_current(|v| v.reload())
                     }
                     (true, _, "q") => {
-                        mark_session_clean();
+                        if rc_core::store::Prefs::load().keep_session {
+                            mark_session_clean();
+                        }
                         std::process::exit(0);
                     }
                     (true, _, "A") if shift => a.tab_search_dialog(),
@@ -1142,7 +1145,7 @@ impl App {
         }
         let prefs = rc_core::store::Prefs::load();
         let prev = rc_core::features::SessionState::load();
-        if prefs.restore_session && rc_core::features::crashed(&prev) {
+        if prefs.keep_session && prefs.restore_session && rc_core::features::crashed(&prev) {
             for u in prev.tabs.iter().take(20) {
                 self.new_tab(u);
             }
@@ -1707,6 +1710,9 @@ impl App {
     /// Mirror the open tabs into the shared session file so a crash can be
     /// recovered and a clean exit can clear it.
     fn persist_session(&self) {
+        if !rc_core::store::Prefs::load().keep_session {
+            return;
+        }
         let urls: Vec<String> = self
             .tabs
             .borrow()
@@ -2056,7 +2062,8 @@ impl App {
         self.seed.set(SessionSeed::new());
         self.sync_fp_script();
         let a = self.rc();
-        clear_session_data(move || {
+        let ctx = self.ctx.clone();
+        clear_session_data(ctx, move || {
             let tabs: Vec<Rc<Tab>> = a.tabs.borrow().clone();
             for t in tabs {
                 a.close_tab(&t);
@@ -2651,12 +2658,8 @@ impl App {
 
 /// Wipes cookies, caches, localStorage, IndexedDB, sessions — everything a
 /// session leaves behind — then runs `then` on the GTK main loop.
-fn clear_session_data(then: impl FnOnce() + 'static) {
+fn clear_session_data(ctx: WebContext, then: impl FnOnce() + 'static) {
     use gtk::glib::object::ObjectType;
-    let Some(ctx) = WebContext::default() else {
-        then();
-        return;
-    };
     ctx.clear_cache();
     let Some(dm) = ctx.website_data_manager() else {
         then();
