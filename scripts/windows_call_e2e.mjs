@@ -13,8 +13,8 @@ writeFileSync(
 );
 
 const server = createServer((request, response) => {
-  response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
-  if (request.url === "/popup") {
+  if (request.url?.startsWith("/popup")) {
+    response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
     response.end(`<!doctype html><title>call-window</title><script>
       addEventListener("message", event => {
         if (event.data === "from-opener" && window.opener) {
@@ -22,15 +22,19 @@ const server = createServer((request, response) => {
           window.opener.postMessage("from-popup", "*");
         }
       });
+      window.openNested = () => !!open(location.origin + "/popup?nested=1", "nested-call");
     </script>`);
     return;
   }
   if (request.url === "/redirect-popup") {
-    response.statusCode = 302;
-    response.setHeader("location", "/popup?redirected=1");
+    response.writeHead(302, {
+      location: "/popup?redirected=1",
+      "cache-control": "no-store",
+    });
     response.end();
     return;
   }
+  response.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
   response.end(`<!doctype html><title>popup-opener</title>
     <a id="blank-link" href="/popup?link=1" target="_blank">blank target</a>
     <script>
@@ -57,6 +61,18 @@ const server = createServer((request, response) => {
         if (popup) popup.document.title = "named-reused";
         return !!popup;
       };
+      window.openRedirect = () => !!open(
+        location.origin + "/redirect-popup",
+        "redirected-call",
+        "width=720,height=540",
+      );
+      window.burstPopups = () => {
+        for (let index = 0; index < 8; index++) {
+          const popup = open(location.origin + "/popup?race=" + index, "race-call-" + index);
+          setTimeout(() => popup?.close(), 20);
+        }
+        return true;
+      };
       window.messageCall = () => {
         const popup = open("", "rustchrome-call");
         if (popup) popup.postMessage("from-opener", "*");
@@ -81,6 +97,17 @@ const server = createServer((request, response) => {
       };
       window.mediaDevicesNow = async () =>
         (await navigator.mediaDevices.enumerateDevices()).length;
+      window.startScreen = () => {
+        window.screenResult = "pending";
+        navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
+          .then(stream => {
+            window.screenResult = "ok";
+            window.testScreenStream = stream;
+          })
+          .catch(error => {
+            window.screenResult = error.name + ":" + error.message;
+          });
+      };
     </script>`);
 });
 
@@ -114,7 +141,7 @@ async function evaluate(target, expression) {
         ws.send(JSON.stringify({
           id: 1,
           method: "Runtime.evaluate",
-          params: { expression, awaitPromise: true, returnByValue: true },
+          params: { expression, awaitPromise: true, returnByValue: true, userGesture: true },
         }));
       ws.onmessage = (event) => {
         const response = JSON.parse(event.data);
@@ -168,6 +195,21 @@ async function resolvePendingMedia(opener, action) {
   throw new Error(`timeout resolving media permissions (${action})`);
 }
 
+async function setSitePrivacy(origin, action, target) {
+  const previousDocument = await evaluate(target, "performance.timeOrigin");
+  await send({ cmd: "siteprivacy", origin, action });
+  return until(`${action} site privacy reload`, async () => {
+    const current = (await targets()).find((entry) =>
+      entry.url === `${origin}/` && entry.id === target.id);
+    if (!current) return false;
+    const state = await evaluate(current, `({
+      document: performance.timeOrigin,
+      ready: typeof openCall === "function",
+    })`);
+    return state.ready && state.document > previousDocument && current;
+  });
+}
+
 let child;
 let failed = 0;
 function check(ok, label, detail = "") {
@@ -203,6 +245,7 @@ try {
     (await targets()).find((target) => target.url === `${base}/`));
   await until("opener script", async () =>
     (await evaluate(opener, "typeof openCall")) === "function");
+  opener = await setSitePrivacy(base, "compatibility", opener);
 
   const proxy = await evaluate(opener, "openCall()");
   check(proxy, "window.open returns a usable WindowProxy");
@@ -232,6 +275,23 @@ try {
   );
   check(reused && tabsAfterReuse === tabsBeforeReuse, "named popup reuse does not duplicate the tab");
 
+  await evaluate(opener, "openRedirect()");
+  const redirected = await until("redirected popup", async () =>
+    (await targets()).find((target) =>
+      target.url === `${base}/popup?redirected=1`));
+  check(!!redirected, "redirect chains preserve popup ownership");
+  await evaluate(redirected, "openNested()");
+  const nested = await until("nested popup", async () =>
+    (await targets()).find((target) =>
+      target.url === `${base}/popup?nested=1`));
+  check(!!nested && (await evaluate(nested, "!!window.opener")), "popups can create child popups with an opener");
+
+  const tabsBeforeBurst = (await targets()).length;
+  await evaluate(opener, "burstPopups()");
+  await until("rapid popup cleanup", async () =>
+    (await targets()).length === tabsBeforeBurst, 15000);
+  check(true, "rapid popup close cleans up initializing controllers");
+
   await evaluate(opener, "closeCall()");
   await until("window.close removes popup", async () =>
     !(await targets()).some((target) => target.id === popup.id));
@@ -243,6 +303,25 @@ try {
       target.id !== opener.id &&
       target.url.includes("/popup?link=1")));
   check(true, "target=_blank opens a real popup target");
+
+  await evaluate(opener, "startScreen()");
+  const screenAsk = await until("screen capture permission prompt", async () => {
+    const pending = await evaluate(
+      await ui(),
+      "window.__rustChromeState?.pending_permissions || []",
+    );
+    return pending.find((request) => request.kind === "screen");
+  });
+  await send({ cmd: "permissionresolve", id: screenAsk.id, action: "block" });
+  const screenBlocked = await until("screen capture blocked", async () => {
+    const result = await evaluate(opener, "screenResult");
+    return result !== "pending" && result;
+  });
+  check(
+    screenBlocked.startsWith("NotAllowedError"),
+    "screen capture is ask/block controlled",
+    screenBlocked,
+  );
 
   await evaluate(await ui(), "document.getElementById('urlicon').click()");
   const sitePanel = await evaluate(
@@ -284,8 +363,91 @@ try {
     JSON.stringify(once.kinds),
   );
   check(once.result === "ok", "Allow once grants the current camera/microphone request", once.result);
+  const deviceCount = await evaluate(opener, "mediaDevicesNow()");
+  check(deviceCount >= 2, "Compatibility exposes standard audio/video device enumeration", `devices=${deviceCount}`);
+  const rtc = await evaluate(opener, `(async () => {
+    const a = new RTCPeerConnection({ iceServers: [] });
+    const b = new RTCPeerConnection({ iceServers: [] });
+    const received = [];
+    a.onicecandidate = event => { if (event.candidate) b.addIceCandidate(event.candidate); };
+    b.onicecandidate = event => { if (event.candidate) a.addIceCandidate(event.candidate); };
+    b.ontrack = event => received.push(event.track);
+    const stream = testMediaStream;
+    stream.getTracks().forEach(track => a.addTrack(track, stream));
+    const channel = a.createDataChannel("compatibility");
+    const offer = await a.createOffer();
+    await a.setLocalDescription(offer);
+    await b.setRemoteDescription(offer);
+    const answer = await b.createAnswer();
+    await b.setLocalDescription(answer);
+    await a.setRemoteDescription(answer);
+    const state = await Promise.race([
+      new Promise(resolve => {
+        const finish = () => {
+          if (a.connectionState === "connected" &&
+              b.connectionState === "connected" &&
+              received.length >= 2 &&
+              channel.readyState === "open") {
+            resolve([
+              a.connectionState,
+              b.connectionState,
+              channel.readyState,
+              received.map(track => track.kind).sort(),
+              received.map(track => track.readyState).sort(),
+            ]);
+          }
+        };
+        a.onconnectionstatechange = finish;
+        b.onconnectionstatechange = finish;
+        channel.onopen = finish;
+        finish();
+      }),
+      new Promise(resolve => setTimeout(() => resolve([
+        a.connectionState,
+        b.connectionState,
+        channel.readyState,
+        received.map(track => track.kind).sort(),
+        received.map(track => track.readyState).sort(),
+      ]), 7000)),
+    ]);
+    a.close();
+    b.close();
+    return state;
+  })()`);
+  check(
+    rtc[0] === "connected" &&
+      rtc[1] === "connected" &&
+      rtc[2] === "open" &&
+      rtc[3].includes("audio") &&
+      rtc[3].includes("video") &&
+      rtc[4].every((state) => state === "live"),
+    "Compatibility propagates live audio/video and a data channel over local ICE",
+    JSON.stringify(rtc),
+  );
 
-  await evaluate(opener, "testMediaStream && testMediaStream.getTracks().forEach(t => t.stop())");
+  const mediaTabId = await until("camera and microphone indicators", async () => {
+    const tabs = await evaluate(
+      await ui(),
+      "window.__rustChromeState?.tabs || []",
+    );
+    const tab = tabs.find((entry) => entry.media?.audio && entry.media?.video);
+    return tab?.id;
+  }, 5000);
+  await send({ cmd: "activate", id: mediaTabId });
+  await evaluate(await ui(), "document.getElementById('urlicon').click()");
+  const stopVisible = await evaluate(
+    await ui(),
+    `[...document.querySelectorAll("#site-permissions button")].some(button => button.textContent === "Stop")`,
+  );
+  check(stopVisible, "active media is identified in the site panel");
+  await evaluate(
+    await ui(),
+    `[...document.querySelectorAll("#site-permissions button")].find(button => button.textContent === "Stop").click()`,
+  );
+  await until("media tracks stop", async () =>
+    (await evaluate(opener, "testMediaStream.getTracks().every(track => track.readyState === 'ended')")));
+  check(true, "site panel Stop releases active microphone and camera tracks");
+
   await evaluate(opener, "startMedia()");
   const persisted = await resolvePendingMedia(opener, "allow");
   check(persisted.result === "ok", "Always allow persists within the current profile");
@@ -381,6 +543,19 @@ try {
   }
   await until("private denied result", async () =>
     (await evaluate(opener, "mediaResult")) !== "pending");
+
+  opener = await setSitePrivacy(base, "balanced", opener);
+  const balancedDevices = await evaluate(opener, "mediaDevicesNow()");
+  check(
+    balancedDevices === 0,
+    "Balanced keeps device enumeration private",
+    `devices=${balancedDevices}`,
+  );
+  opener = await setSitePrivacy(base, "strict", opener);
+  check(
+    await evaluate(opener, "typeof RTCPeerConnection === 'undefined'"),
+    "Strict removes WebRTC for the authorized site scope",
+  );
 } catch (error) {
   failed++;
   console.error(`FAIL ${error.message}`);

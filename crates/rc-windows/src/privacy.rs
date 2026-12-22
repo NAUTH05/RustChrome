@@ -144,8 +144,21 @@ pub fn force_dark_js() -> String {
 }
 
 /// The anti-fingerprinting payload for this session.
-pub fn antifp_js(seed: rc_core::privacy::SessionSeed, strict: bool) -> String {
-    rc_core::privacy::antifp_js(seed, strict)
+pub fn antifp_js(
+    seed: rc_core::privacy::SessionSeed,
+    strict: bool,
+    rules: &[rc_core::features::SitePrivacyRule],
+    session: &str,
+) -> String {
+    rc_core::privacy::antifp_js_for_site(seed, strict, rules, session)
+}
+
+pub fn media_observer_js(seed: rc_core::privacy::SessionSeed) -> String {
+    rc_core::privacy::media_observer_js(seed)
+}
+
+pub fn media_observer_key(seed: rc_core::privacy::SessionSeed) -> String {
+    rc_core::privacy::media_observer_key(seed)
 }
 
 #[cfg(test)]

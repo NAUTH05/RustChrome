@@ -31,6 +31,10 @@ reported and the code is fixed.
 | Real websites | `RUSTCHROME_COMPAT` loads example.com, Wikipedia, Hacker News and rust-lang.org, records status and title — 4/4 loaded, correct titles | Windows only |
 | Anti-fingerprinting | privacy probe, two fresh sessions, 18 invariants | both |
 | Session cleanup | probe asserts storage is empty in a fresh session | both |
+| Session/profile persistence | cookies, localStorage and IndexedDB across restart, mode switch and scoped New Identity | Windows |
+| Popup calls and window ownership | about:blank popup, delayed navigation, opener/postMessage, named reuse, redirect/nested popup and rapid close | Windows |
+| Permission synchronization | Ask/once/Always/Block/Reset, restart persistence and Standard/Private isolation | Windows |
+| WebRTC | fake devices, local ICE, connected peers, live remote audio/video, data channel, media Stop and policy profiles | Windows |
 
 ## Measurements
 
@@ -63,9 +67,9 @@ Read those honestly:
 
 ## What is not covered
 
-* **No GUI interaction.** Nothing clicks a button, opens a menu or types into the
-  omnibox. The handlers are exercised through their code paths, not through the
-  user interface. A broken menu item would not be caught.
+* **GUI automation is Windows-focused.** The WebView2 E2E suites exercise the
+  trusted HTML UI and browser content through CDP. The GTK shell still has no
+  equivalent full GUI interaction suite.
 * **No GTK shell tests.** `src/main.rs` has zero unit tests — the browser logic
   that lives there (tab bookmarks, zoom bookmarks, dialogs) is only covered by
   compilation.
@@ -77,6 +81,11 @@ Read those honestly:
 * **No certificate tests.** Certificate validation is the engine's; there is no
   code path that weakens it, but nothing verifies that either.
 * **No long-running soak test.** Memory is sampled for ten seconds, not hours.
+* **No authenticated service matrix.** Messenger, Meet, Discord Web and Teams
+  Web cannot be verified by the controlled local suites because they require
+  user accounts and real calling infrastructure.
+* **No public TURN verification.** Local ICE proves normal peer APIs and live
+  media tracks, not enterprise firewall traversal or a particular TURN service.
 * **No GPU paths.** CI runs software rendering, so hardware compositing,
   hardware video decode and GPU WebGL behaviour are untested.
 

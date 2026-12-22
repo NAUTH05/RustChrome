@@ -199,3 +199,105 @@ stores survived (`true,true,true`).
   captured with sanitized diagnostics.
 - Linux session-mode changes intentionally take effect on the next launch;
   the active WebKit context is never changed underneath live tabs.
+
+## Web popup, media permission and WebRTC compatibility follow-up
+
+### Root causes
+
+- `NewWindowRequested` was treated as a normal tab command: the opener request
+  was marked handled and a newly created WebView independently navigated from
+  the initial URI. That produced an unusable WindowProxy for
+  `window.open("about:blank")` workflows and allowed the asynchronous popup
+  navigation relationship to be lost.
+- Site rules only affected the next `PermissionRequested` callback. WebView2's
+  persisted Deny/Allow state remained unchanged, so changing a rule did not
+  reliably change a later microphone or camera request.
+- `enumerateDevices()` was globally replaced with an empty list and every
+  non-Strict `RTCPeerConnection` was forced to relay-only ICE. The Windows
+  environment also always passed a global non-proxied-UDP restriction. Those
+  policies prevented ordinary local call negotiation even when a site had
+  media permission.
+
+### Verified implementation
+
+- Popup creation now takes a WebView2 deferral, creates the destination
+  controller in the opener's environment/profile, assigns it with
+  `SetNewWindow`, and does not navigate the assigned target independently.
+  Named reuse, redirects, nested popups, delayed `about:blank` navigation,
+  opener/postMessage, `window.close` and target="_blank" are covered.
+- Popup deferrals and queued requests are owned by the destination tab and
+  completed exactly once on assignment, creation failure, cancellation or
+  close. Rapid popup creation/close leaves no extra controller targets.
+- Camera, microphone and other managed permissions use profile-aware
+  `SetPermissionState`. Ask defers; Allow once avoids profile persistence;
+  Always allow/block updates the profile; Reset returns it to Default.
+  Standard and Private rules use separate scopes.
+- The lock panel exposes connection identity and Camera, Microphone, Autoplay,
+  Notifications and other managed permissions with Ask, Allow once, Always
+  allow, Block and Reset controls. Screen capture follows the same user
+  decision model.
+- Per-origin privacy rules provide:
+  - Compatibility: native device enumeration and standard ICE;
+  - Balanced: hidden device enumeration and relay-only connection policy;
+  - Strict: WebRTC constructor removal.
+  These rules do not grant camera, microphone or screen permission.
+- Tabs show camera, microphone, screen and audio activity. The observer exposes
+  boolean state only, and the site panel Stop action ends captured tracks.
+  Closing a tab attempts the same best-effort cleanup.
+
+### Regression evidence
+
+Final local verification on WebView2 `159.0.4402.72`:
+
+| Check | Result |
+| --- | --- |
+| `cargo fmt --all -- --check` | passed |
+| Clippy with `-D warnings` | passed |
+| `rc-core` tests | 63 passed |
+| Windows unit tests | 13 passed |
+| Session/profile E2E | all checks passed |
+| Navigation/tab/lifecycle/security E2E | all checks passed, including two independent renderer recoveries |
+| Popup/permission/media/WebRTC E2E | all checks passed twice |
+| Popup cases | usable WindowProxy, delayed about:blank, opener/postMessage, named reuse, redirect, nested popup, rapid close and target blank |
+| Permission cases | Ask, once, Always, Block, Reset, restart persistence and Private isolation |
+| Screen capture | controlled Ask/Block path; actual picker selection remains manual-only |
+| WebRTC | 7 fake devices, connected local peers, live remote audio/video tracks and open data channel |
+| Privacy profiles | Balanced exposes 0 devices; Strict removes RTCPeerConnection |
+| Privacy probe | 18/18 passed, 0 failed |
+| `cargo audit` | 0 vulnerabilities; 2 existing GTK dependency warnings |
+| Smoke/static CRT/version | passed; no dynamic CRT; FileVersion 0.2.5.0 |
+
+The five-run release median on the same Windows host changed from the previous
+stability pass as follows:
+
+| Metric | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Startup | 465 ms | 435 ms | -30 ms / -6.5% |
+| RSS at 10 s | 412,724 KB | 405,668 KB | -1.7% |
+| Process count | 8 | 8 | unchanged |
+| Idle CPU / 5 s | 78 ms | 94 ms | +16 ms / +0.32 percentage points of one core |
+
+The media observer intentionally polls at a low rate because ordinary content
+cannot receive or use the privileged UI bridge. Startup and memory improved;
+the idle-CPU increase is within the 10% RSS requirement but exceeds the old
+CPU baseline and should remain visible in future measurements rather than
+being described as an improvement.
+
+Final executable:
+
+- `target/release/rustchrome.exe`
+- Version: `0.2.5.0`
+- Size: 1,442,304 bytes
+- SHA-256:
+  `B7A57E82A20FC381A59F130EFFDC2F171FCB25814998F6B3A264C9B89BCCECB6`
+
+### Explicitly not verified
+
+- Facebook Messenger, Google Meet, Discord Web and Microsoft Teams Web require
+  authenticated/manual sessions; none is claimed as service-level verified.
+- Public STUN/TURN infrastructure, enterprise firewall traversal and actual
+  remote human calls were not tested.
+- Audio output-device selection and service-specific screen picker behavior are
+  WebView2/service dependent and were not asserted by the local suite.
+- The Linux shell retains its WebKitGTK-specific permission and WebRTC
+  limitations; this report's popup/media verification is Windows WebView2 only.

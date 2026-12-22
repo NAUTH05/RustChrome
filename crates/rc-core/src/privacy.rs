@@ -10,6 +10,8 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::features::SitePrivacyRule;
+
 /// A random value drawn once per browser session. It keys the canvas noise, so
 /// a page gets the same pixels twice in a row but a different canvas next run —
 /// deterministic noise would be a stable identifier, which is worse than none.
@@ -51,6 +53,30 @@ const ANTI_FP_TEMPLATE: &str = r##"
 (() => {
   const SEED = __SEED__ >>> 0;
   const STRICT = __STRICT__;
+  const PRIVACY_RULES = __PRIVACY_RULES__;
+  const SESSION = __PRIVACY_SESSION__;
+  const origin = (location.origin || '').toLowerCase();
+  const host = (location.hostname || '').toLowerCase();
+  const scopeMatches = (scope) => {
+    const s = String(scope || '').toLowerCase();
+    if (s.includes('://')) return origin === s;
+    const authority = s.includes(':') ? s : host;
+    if (s.includes(':')) {
+      return origin.endsWith('://' + authority);
+    }
+    return host === s || host.endsWith('.' + s);
+  };
+  let profile = 'balanced';
+  let best = -1;
+  for (const rule of PRIVACY_RULES) {
+    if ((rule.session || 'standard') !== SESSION) continue;
+    if (scopeMatches(rule.scope) && String(rule.scope).length > best) {
+      profile = rule.profile || 'balanced';
+      best = String(rule.scope).length;
+    }
+  }
+  const COMPATIBILITY = profile === 'compatibility';
+  const EFFECTIVE_STRICT = profile === 'strict' || (STRICT && !COMPATIBILITY);
   const def = (o, p, v) => { try { Object.defineProperty(o, p, { get: () => v, configurable: true }); } catch (e) {} };
 
   // The user agent is NOT overridden here. The host sets it through engine
@@ -59,15 +85,17 @@ const ANTI_FP_TEMPLATE: &str = r##"
 
   // Common desktop values rather than 2 cores / 4 GB: those sit in a narrow,
   // easily recognised bucket.
-  def(navigator, 'hardwareConcurrency', 8);
-  def(navigator, 'deviceMemory', 8);
-  def(navigator, 'languages', Object.freeze(['en-US', 'en']));
-  def(navigator, 'language', 'en-US');
+  if (!COMPATIBILITY) {
+    def(navigator, 'hardwareConcurrency', 8);
+    def(navigator, 'deviceMemory', 8);
+    def(navigator, 'languages', Object.freeze(['en-US', 'en']));
+    def(navigator, 'language', 'en-US');
+  }
   def(navigator, 'doNotTrack', '1');
   def(navigator, 'webdriver', false);
 
   // Clock: offset, Intl view and Date#toString all agree on UTC.
-  try {
+  if (!COMPATIBILITY) try {
     Date.prototype.getTimezoneOffset = () => 0;
     const dts = Date.prototype.toString;
     Date.prototype.toString = function () {
@@ -83,7 +111,7 @@ const ANTI_FP_TEMPLATE: &str = r##"
 
   // Device enumeration: Chromium already hides labels without permission; this
   // drops the (still enumerable) device ids too.
-  try {
+  if (!COMPATIBILITY) try {
     if (navigator.mediaDevices) {
       navigator.mediaDevices.enumerateDevices = () => Promise.resolve([]);
     }
@@ -102,7 +130,7 @@ const ANTI_FP_TEMPLATE: &str = r##"
     const n = d.data.length;
     for (let i = 0; i + 4 <= n; i += 16) d.data[i] = (d.data[i] ^ bit(i)) & 255;
   };
-  try {
+  if (!COMPATIBILITY) try {
     const proto = CanvasRenderingContext2D.prototype;
     const gid = proto.getImageData;
     const tdu = HTMLCanvasElement.prototype.toDataURL;
@@ -136,17 +164,19 @@ const ANTI_FP_TEMPLATE: &str = r##"
   // WebGL: keep the API (maps, games, 3D sites keep working) and coerce the two
   // strings that actually identify the GPU. Strict mode removes the context.
   try {
-    for (const name of ['WebGLRenderingContext', 'WebGL2RenderingContext']) {
-      const C = window[name];
-      if (!C) continue;
-      const gp = C.prototype.getParameter;
-      C.prototype.getParameter = function (p) {
-        if (p === 37445) return 'Generic';
-        if (p === 37446) return 'Generic Renderer';
-        return gp.apply(this, arguments);
-      };
+    if (!COMPATIBILITY) {
+      for (const name of ['WebGLRenderingContext', 'WebGL2RenderingContext']) {
+        const C = window[name];
+        if (!C) continue;
+        const gp = C.prototype.getParameter;
+        C.prototype.getParameter = function (p) {
+          if (p === 37445) return 'Generic';
+          if (p === 37446) return 'Generic Renderer';
+          return gp.apply(this, arguments);
+        };
+      }
     }
-    if (STRICT) {
+    if (EFFECTIVE_STRICT) {
       const orig = HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext = function (type) {
         const t = String(type).toLowerCase();
@@ -159,11 +189,11 @@ const ANTI_FP_TEMPLATE: &str = r##"
   // WebRTC: request only relay candidates (no LAN address, no direct peer
   // connection) rather than deleting the API. Strict mode deletes it.
   try {
-    if (STRICT) {
+    if (EFFECTIVE_STRICT) {
       delete window.RTCPeerConnection;
       delete window.webkitRTCPeerConnection;
       delete window.RTCDataChannel;
-    } else if (window.RTCPeerConnection) {
+    } else if (!COMPATIBILITY && window.RTCPeerConnection) {
       const RTC = window.RTCPeerConnection;
       const Patched = function (cfg, ...rest) {
         const c = Object.assign({}, cfg || {});
@@ -180,9 +210,89 @@ const ANTI_FP_TEMPLATE: &str = r##"
 
 /// Anti-fingerprinting payload for the current session.
 pub fn antifp_js(seed: SessionSeed, strict: bool) -> String {
+    antifp_js_for_site(seed, strict, &[], "standard")
+}
+
+pub fn antifp_js_for_site(
+    seed: SessionSeed,
+    strict: bool,
+    rules: &[SitePrivacyRule],
+    session: &str,
+) -> String {
     ANTI_FP_TEMPLATE
         .replace("__SEED__", &seed.0.to_string())
         .replace("__STRICT__", if strict { "true" } else { "false" })
+        .replace(
+            "__PRIVACY_RULES__",
+            &serde_json::to_string(rules).unwrap_or_else(|_| "[]".into()),
+        )
+        .replace(
+            "__PRIVACY_SESSION__",
+            &serde_json::to_string(session).unwrap_or_else(|_| "\"standard\"".into()),
+        )
+}
+
+pub fn media_observer_key(seed: SessionSeed) -> String {
+    format!("__rcMedia{}", seed.0)
+}
+
+/// Observe only the boolean use of audio/video/screen tracks. No stream, device
+/// id, label, URL or page text crosses the host boundary.
+pub fn media_observer_js(seed: SessionSeed) -> String {
+    let key = serde_json::to_string(&media_observer_key(seed))
+        .unwrap_or_else(|_| "\"__rcMedia0\"".into());
+    format!(
+        r#"(() => {{
+  const key = {key};
+  const current = {{ audio: 0, video: 0, screen: 0 }};
+  const sets = {{ audio: new Set(), video: new Set(), screen: new Set() }};
+  const update = () => {{
+    for (const kind of ['audio', 'video', 'screen']) {{
+      current[kind] = [...sets[kind]].filter(track => track.readyState === 'live').length;
+    }}
+  }};
+  const watch = (stream, screen) => {{
+    for (const track of stream.getTracks()) {{
+      const kind = screen ? 'screen' : track.kind === 'audio' ? 'audio' : 'video';
+      sets[kind].add(track);
+      track.addEventListener('ended', () => {{ sets[kind].delete(track); update(); }}, {{ once: true }});
+    }}
+    update();
+    return stream;
+  }};
+  const read = () => {{
+    update();
+    return {{ audio: current.audio > 0, video: current.video > 0, screen: current.screen > 0 }};
+  }};
+  const stop = (kind) => {{
+    for (const currentKind of kind === 'all' ? ['audio', 'video', 'screen'] : [kind]) {{
+      for (const track of sets[currentKind]) {{
+        try {{ track.stop(); }} catch (e) {{}}
+      }}
+      sets[currentKind].clear();
+    }}
+    update();
+  }};
+  try {{
+    const devices = navigator.mediaDevices;
+    if (devices && devices.getUserMedia) {{
+      const getUserMedia = devices.getUserMedia.bind(devices);
+      devices.getUserMedia = async (...args) => watch(await getUserMedia(...args), false);
+    }}
+    if (devices && devices.getDisplayMedia) {{
+      const getDisplayMedia = devices.getDisplayMedia.bind(devices);
+      devices.getDisplayMedia = async (...args) => watch(await getDisplayMedia(...args), true);
+    }}
+  }} catch (e) {{}}
+  try {{
+    Object.defineProperty(window, key, {{
+      value: Object.freeze({{ read, stop }}),
+      configurable: false,
+      writable: false
+    }});
+  }} catch (e) {{}}
+}})();"#
+    )
 }
 
 /// JavaScript that produces the probe report. Kept in the core so both shells
@@ -306,6 +416,29 @@ mod tests {
         let b = antifp_js(SessionSeed(1), true);
         assert!(b.contains("const STRICT = true"));
         assert!(a.contains("const STRICT = false"));
+    }
+
+    #[test]
+    fn compatibility_profile_preserves_native_call_apis() {
+        let rule = SitePrivacyRule {
+            scope: "meet.example.test".into(),
+            profile: crate::features::PrivacyProfile::Compatibility,
+            session: Some("standard".into()),
+        };
+        let js = antifp_js_for_site(SessionSeed(1), false, &[rule], "standard");
+        assert!(js.contains("const COMPATIBILITY = profile === 'compatibility'"));
+        assert!(js.contains("if (!COMPATIBILITY)"));
+        assert!(js.contains("enumerateDevices = () => Promise.resolve([])"));
+    }
+
+    #[test]
+    fn media_observer_reports_only_boolean_track_state() {
+        let js = media_observer_js(SessionSeed(9));
+        assert!(js.contains("audio: current.audio > 0"));
+        assert!(js.contains("video: current.video > 0"));
+        assert!(js.contains("screen: current.screen > 0"));
+        assert!(!js.contains("deviceId"));
+        assert!(!js.contains("getSettings"));
     }
 
     #[test]

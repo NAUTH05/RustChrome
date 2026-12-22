@@ -18,9 +18,9 @@ test harness that measures what a page can see.
 | hardwareConcurrency / deviceMemory | pinned to 8 / 8 | same |
 | Language | script `en-US,en` + `webkit_web_context_set_preferred_languages` | script + `--accept-lang=en-US,en` |
 | Time zone | UTC in `getTimezoneOffset`, `Intl`, `Date#toString` | same |
-| WebRTC | live, relay-only requested from script; removed in Strict | live, relay-only (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`) + script; removed in Strict |
-| Media devices | `enumerateDevices()` emptied, all permissions denied | same |
-| Permissions | every request denied | every request denied (12 kinds) |
+| WebRTC | live, relay-only requested from script; removed in Strict | scoped site profile: Compatibility uses native ICE, Balanced uses relay-only and hides devices, Strict removes WebRTC |
+| Media devices | `enumerateDevices()` emptied, all permissions denied | deny by default; Compatibility reveals ordinary device enumeration only for the explicitly selected origin |
+| Permissions | every request denied | deny/ask by default with persistent, profile-scoped per-origin rules and a site permission panel |
 | Cookies / third-party storage | `NoThirdParty` accept policy + ITP enabled | tracking prevention: strict |
 | DNS prefetch | `enable-dns-prefetching(false)` | `--dns-prefetch-disable` |
 | Hyperlink auditing (`ping`) | `enable-hyperlink-auditing(false)` | `--no-pings` |
@@ -45,9 +45,14 @@ test harness that measures what a page can see.
   stable cross-session identifier — worse than no noise. The seed is drawn at
   startup and on New Identity, so repeated reads inside a session are identical
   (sites keep working) and a new session hashes differently.
-* **WebGL and WebRTC are coerced, not removed, in standard mode.** Removing them
-  breaks maps, video calls and games for no gain in most cases. Strict mode is
-  the switch that takes them away, and the dashboard says which mode is active.
+* **WebRTC weakening is scoped to an explicitly selected origin.** On Windows,
+  Balanced remains the compatibility/privacy default. A site must be changed to
+  Compatibility before native device enumeration and standard ICE are exposed.
+  Strict removes the WebRTC APIs. Camera, microphone and screen access still
+  require an Ask/Allow decision; a privacy profile never implies permission.
+* **The media activity UI reports only booleans.** It records whether audio,
+  video or screen tracks are live for a tab. It does not store device names,
+  tracks, call identifiers, URLs, cookies or media payloads.
 * **No certificate-validation bypass anywhere.** There is no
   `server-certificate-error-detected` handler that accepts, and no `--ignore-*`
   flag.
@@ -114,11 +119,11 @@ means the project does not claim it at all.
 | Canvas noise is per-session | seeded shim, salt rotated on every launch | **Verified** — probe: stable within a session, different across sessions |
 | User agent matches the engine | UA derived from the runtime version, never a hard-coded foreign browser | **Verified** — probe asserts engine consistency |
 | Normalised screen, cores, memory, language, timezone | injected payload plus engine switches | **Verified** — probe compares two sessions |
-| WebGL and WebRTC neutralised in Strict mode | WebKitGTK settings; WebView2 feature removal | **Partial** — the settings are applied, but candidate gathering is not observable from the probe page |
+| WebGL and WebRTC neutralised in Strict mode | WebKitGTK settings; WebView2 feature removal | **Verified on Windows** — the local call E2E observes device hiding, Strict API removal and Compatibility ICE/media/data-channel success |
 | Third-party cookies off, ITP / tracking prevention on | cookie manager policy and profile setting | **Partial** — set on both engines, not measured against a real third-party request |
 | Ad and tracker blocking | none | **Not implemented** — not claimed anywhere |
 | IP address protection | none | **Not implemented** — stated plainly in the README |
-| Permissions denied by default | Linux denies every request; Windows consults per-site rules | **Partial** — code-verified, no automated test drives a permission prompt |
+| Permissions denied by default | Linux denies every request; Windows consults per-site rules | **Verified on Windows** — the call E2E drives Ask, Allow once, Always allow, Block, Reset, restart persistence and profile isolation |
 | New Identity wipes data and rotates the salt | clears the data store, reseeds, reopens one tab | **Partial** — implemented on both shells, exercised manually |
 
 Anything marked partial is a known gap in *verification*, not in intent. The
@@ -133,8 +138,13 @@ away from being untrue.
 * Font enumeration and GPU model are not normalised on either platform.
 * Tracker blocking cannot be counted: neither engine exposes how many requests
   ITP or tracking prevention stopped, so the dashboard shows none.
-* WebRTC relay-only is an engine policy on Windows and a JS request on Linux; the
-  test cannot observe which candidates were actually gathered.
+* Local ICE connectivity is verified on Windows. Public STUN/TURN reachability,
+  firewall traversal and service-specific call behavior require manual tests
+  in a real network and are not claimed by the local probe.
+* The WebRTC privacy profiles are injected at document start. WebView2 does not
+  expose a native per-origin WebRTC feature switch, so the supported alternatives
+  remain Compatibility, Balanced and Strict script policies plus native
+  permission enforcement.
 * Downloads, TLS and the network stack were not part of this task's measurements.
 
 ## Reproducing locally

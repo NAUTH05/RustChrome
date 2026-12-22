@@ -69,7 +69,8 @@ same way the Linux build does, back/forward/reload/stop, per-tab zoom, find in
 page with match counts, bookmarks with a bar, downloads with progress and a
 "Show" action, light/dark themes, force-dark pages, settings, userscripts,
 new-identity, and a clean shutdown that, in a Private Session, clears browsing
-data before exiting.
+data before exiting. Popups, permission decisions and WebRTC call APIs are also
+handled by the shell rather than delegated to independent browser windows.
 
 ## Where your data lives
 
@@ -91,33 +92,56 @@ ask you to sign in again. Switching modes closes every tab and starts blank.
 Standard and Private profiles are isolated: exiting Private Session only clears
 the Private profile and never deletes a saved Standard login.
 
-By default every tab is created with `IsInPrivateModeEnabled`; its cookies and
-site data are separate from Standard Session and cleared before a clean exit.
-On top of that:
+Private tabs are created with `IsInPrivateModeEnabled`; their cookies and site
+data are separate from Standard Session and cleared before a clean exit.
+Standard tabs use the persistent profile. On top of that:
 
 * strict tracking prevention (WebView2's highest level);
-* all permission requests denied (12 kinds: microphone, camera, geolocation,
-  notifications, sensors, clipboard read, autofill downloads, file read/write,
-  autoplay, MIDI, window placement, unknown);
+* sensitive permissions are Ask/deny by default. The lock button shows origin
+  identity, connection state and controls for Ask, Allow once, Always allow,
+  Block and Reset. Changes synchronize with the active WebView2 profile;
+  profile-state Reset does not delete cookies or browsing storage;
 * general autofill and password saving disabled;
-* anti-fingerprinting: Chromium UA override (not a Firefox string — an
-  engine/UA mismatch is a fingerprint by itself), pinned screen size, DPR, core
-  count, memory, language, UTC clock, canvas readback noise, WebGL context denied
-  and renderer strings masked, `RTCPeerConnection` removed, `userAgentData`
-  pinned;
+* per-site privacy profiles. Balanced is the default and preserves relay-only
+  WebRTC with device enumeration hidden. Compatibility permits native device
+  enumeration and standard ICE for an explicitly authorized origin. Strict
+  removes WebRTC from that origin. None of these profiles grants camera,
+  microphone or screen permission;
 * "New identity" asks for confirmation, clears only the active session profile,
   and restarts with one tab.
+
+### Calls, popups and media activity
+
+JavaScript popup requests are created with a deferred `NewWindowRequested`
+handler. The destination controller uses the opener's environment and profile
+and is assigned with `SetNewWindow`, preserving `window.opener`, WindowProxy,
+`postMessage`, named reuse and asynchronous navigation from `about:blank`.
+Popup cancellation, controller failure and tab close all complete the deferral
+once. Screen capture is handled through the same Ask/Allow/Block model.
+
+The tab strip identifies camera, microphone, screen and audio activity. The lock
+panel's Stop action ends the tab's captured tracks; closing a tab also attempts
+best-effort track cleanup. Activity state contains booleans only.
+
+The automated call suite verifies local popup ownership, redirects, named reuse,
+popup close, permissions, media indicators, screen-capture blocking, two local
+WebRTC peers, live audio/video remote tracks, ICE connection, and data-channel
+operation. It does not authenticate to external services or prove public STUN,
+TURN or network/firewall traversal.
 
 ### Honest limitations vs the Linux build
 
 * WebKitGTK can switch WebGL and WebRTC off **in the engine**. WebView2 has no
-  public API for either, so on Windows both are blocked from JavaScript only.
-  That is weaker: a page cannot get a WebGL context or a peer connection, but a
-  determined script can still probe for the constructors' existence.
+  public per-origin WebRTC policy API, so its Compatibility/Balanced/Strict
+  behavior is applied in document-start JavaScript and paired with native profile
+  permission state. Sensitive permissions are not weakened by that script.
 * Client hints (`Sec-CH-UA*`) are a Chromium-only fingerprint surface; the UA
   override pins the major version, but the surface does not exist on Linux so
   the two builds are not byte-for-byte comparable.
 * Font metrics cannot be normalised.
+* Facebook Messenger, Google Meet, Discord Web and Microsoft Teams Web require
+  authenticated/manual sessions. Local WebRTC success does not verify service
+  support for those products.
 * Fingerprint parity with Tor Browser is not claimed on either platform.
 * "Lightweight" on Windows means startup and RAM, not disk: Chromium is already
   installed system-wide for Edge and is shared, but it is not small.

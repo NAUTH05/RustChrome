@@ -35,6 +35,7 @@ the dashboard — already lives in `rc-core` and is tested there.
 | `window.rs` | Win32 window, work-area clamping, DWM frame theming |
 | `webview.rs` | WebView2 environment/controller lifecycle and failure reporting |
 | `app.rs` | tabs, navigation, downloads, permissions, layout |
+| `permissions.rs` | WebView2 profile permission reconciliation and native state mapping |
 | `chrome.rs` | the HTML UI bridge: message types, load, post |
 | `privacy.rs` | WebView2 settings that WebKitGTK exposes differently |
 | `downloads.rs` | destination policy, name sanitising, collision handling |
@@ -64,6 +65,7 @@ success.
 | `bookmarks.json` | flat list |
 | `session.json` | tabs, active index, `dirty` flag for crash detection |
 | `sites.json` | per-site permission rules |
+| `site-privacy.json` | origin-scoped Compatibility/Balanced/Strict WebRTC policy |
 | `userscripts/` | `.js` files injected at document start |
 | `ui/chrome.html` | the browser UI, written from the binary at startup |
 
@@ -80,3 +82,9 @@ falls back to defaults rather than stopping the browser.
    webviews pass every navigation through `rc_core::is_allowed_navigation`.
 4. Nothing in `rc-core` knows what a window is, which is why it is testable in CI
    without a display server.
+5. Popup controllers inherit the opener's WebView2 environment and profile. The
+   opener request owns a one-shot deferral; the assigned WebView performs the
+   original navigation, and no independent `Navigate` call is issued.
+6. Ordinary content never receives privileged UI messaging. Media observation is
+   session-keyed JavaScript that exposes only live audio/video/screen booleans
+   through host script evaluation.

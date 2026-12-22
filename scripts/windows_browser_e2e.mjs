@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -527,6 +527,9 @@ try {
 } catch (error) {
   failed++;
   console.error(`FAIL ${error.message}`);
+  if (existsSync(diagnosticsPath)) {
+    console.error(readFileSync(diagnosticsPath, "utf8"));
+  }
 } finally {
   if (child?.exitCode === null) {
     execFileSync("powershell", [

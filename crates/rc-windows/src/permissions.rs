@@ -70,6 +70,22 @@ pub const MANAGED_KINDS: &[&str] = &[
     "windows",
 ];
 
+pub const DISPLAY_KINDS: &[&str] = &[
+    "camera",
+    "microphone",
+    "notifications",
+    "autoplay",
+    "geolocation",
+    "sensors",
+    "clipboard",
+    "downloads",
+    "files",
+    "fonts",
+    "midi",
+    "windows",
+    "screen",
+];
+
 pub fn state_for_action(action: PermissionAction) -> (COREWEBVIEW2_PERMISSION_STATE, bool) {
     match action {
         PermissionAction::Allow => (COREWEBVIEW2_PERMISSION_STATE_ALLOW, true),

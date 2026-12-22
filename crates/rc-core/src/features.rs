@@ -623,6 +623,8 @@ pub enum PrivacyProfile {
 pub struct SitePrivacyRule {
     pub scope: String,
     pub profile: PrivacyProfile,
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 pub fn privacy_rules_path() -> std::path::PathBuf {
@@ -637,6 +639,9 @@ pub fn load_privacy_rules() -> Vec<SitePrivacyRule> {
         .into_iter()
         .filter_map(|mut rule| {
             rule.scope = normalize_site_scope(&rule.scope)?;
+            if rule.session.is_none() {
+                rule.session = Some("standard".into());
+            }
             Some(rule)
         })
         .collect()
@@ -649,9 +654,19 @@ pub fn save_privacy_rules(rules: &[SitePrivacyRule]) -> std::io::Result<()> {
 }
 
 pub fn privacy_profile_for(rules: &[SitePrivacyRule], url: &str) -> PrivacyProfile {
+    privacy_profile_for_session(rules, url, "standard")
+}
+
+pub fn privacy_profile_for_session(
+    rules: &[SitePrivacyRule],
+    url: &str,
+    session: &str,
+) -> PrivacyProfile {
     rules
         .iter()
-        .filter(|r| host_matches(&r.scope, url))
+        .filter(|r| {
+            r.session.as_deref().unwrap_or("standard") == session && host_matches(&r.scope, url)
+        })
         .max_by_key(|r| r.scope.len())
         .map(|r| r.profile)
         .unwrap_or_default()
@@ -976,10 +991,12 @@ mod tests {
             SitePrivacyRule {
                 scope: "example.com".into(),
                 profile: PrivacyProfile::Compatibility,
+                session: Some("standard".into()),
             },
             SitePrivacyRule {
                 scope: "https://strict.example.com:8443".into(),
                 profile: PrivacyProfile::Strict,
+                session: Some("standard".into()),
             },
         ];
         assert_eq!(
@@ -993,6 +1010,30 @@ mod tests {
         assert_eq!(
             privacy_profile_for(&rules, "https://other.test/"),
             PrivacyProfile::Balanced
+        );
+    }
+
+    #[test]
+    fn privacy_profiles_are_session_specific() {
+        let rules = vec![
+            SitePrivacyRule {
+                scope: "example.test".into(),
+                profile: PrivacyProfile::Compatibility,
+                session: Some("standard".into()),
+            },
+            SitePrivacyRule {
+                scope: "example.test".into(),
+                profile: PrivacyProfile::Strict,
+                session: Some("private".into()),
+            },
+        ];
+        assert_eq!(
+            privacy_profile_for_session(&rules, "https://example.test", "standard"),
+            PrivacyProfile::Compatibility
+        );
+        assert_eq!(
+            privacy_profile_for_session(&rules, "https://example.test", "private"),
+            PrivacyProfile::Strict
         );
     }
 

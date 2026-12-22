@@ -20,11 +20,13 @@ use serde_json::{json, Value};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, ClearBrowsingDataCompletedHandler,
-    DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
-    FrameCreatedEventHandler, FramePermissionRequestedEventHandler, HistoryChangedEventHandler,
+    DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler, DownloadStartingEventHandler,
+    ExecuteScriptCompletedHandler, FrameCreatedEventHandler, FramePermissionRequestedEventHandler,
+    HistoryChangedEventHandler, IsDocumentPlayingAudioChangedEventHandler,
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
-    SourceChangedEventHandler, WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
+    ScreenCaptureStartingEventHandler, SourceChangedEventHandler, WebMessageReceivedEventHandler,
+    WindowCloseRequestedEventHandler,
 };
 use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -96,6 +98,11 @@ struct Tab {
     opener_id: Option<u64>,
     profile: webview::ControllerProfile,
     pending_popups: Vec<PopupRequest>,
+    media_audio: bool,
+    media_video: bool,
+    media_screen: bool,
+    audio_playback: bool,
+    media_poll_pending: bool,
 }
 
 struct PopupRequest {
@@ -135,6 +142,33 @@ impl PermissionRequest {
 impl Drop for PermissionRequest {
     fn drop(&mut self) {
         self.finish(COREWEBVIEW2_PERMISSION_STATE_DENY, false);
+    }
+}
+
+struct ScreenCaptureRequest {
+    id: u64,
+    tab_id: u64,
+    origin: String,
+    args: ICoreWebView2ScreenCaptureStartingEventArgs,
+    deferral: ICoreWebView2Deferral,
+    completed: Cell<bool>,
+}
+
+impl ScreenCaptureRequest {
+    fn finish(&self, cancel: bool) {
+        if self.completed.replace(true) {
+            return;
+        }
+        unsafe {
+            let _ = self.args.SetCancel(cancel);
+            let _ = self.deferral.Complete();
+        }
+    }
+}
+
+impl Drop for ScreenCaptureRequest {
+    fn drop(&mut self) {
+        self.finish(true);
     }
 }
 
@@ -179,6 +213,7 @@ pub struct App {
     pub tab_search_open: bool,
     pub tab_search_query: String,
     pub sites: Vec<rc_core::features::SiteRule>,
+    pub privacy_rules: Vec<rc_core::features::SitePrivacyRule>,
     /// Live download operations, so the UI can cancel them.
     pub dl_ops: Vec<(u64, ICoreWebView2DownloadOperation)>,
     /// One-shot message shown as a toast in the UI.
@@ -209,6 +244,7 @@ pub struct App {
     state_flush_pending: Cell<bool>,
     session_flush_pending: Cell<bool>,
     pending_permissions: Vec<PermissionRequest>,
+    pending_screen_captures: Vec<ScreenCaptureRequest>,
     permission_settings: Vec<permissions::StoredPermission>,
     next_permission_id: u64,
     permission_profiles_synced: HashSet<String>,
@@ -242,6 +278,7 @@ impl App {
             tab_search_open: false,
             tab_search_query: String::new(),
             sites: features::load_sites(),
+            privacy_rules: features::load_privacy_rules(),
             dl_ops: Vec::new(),
             notice: None,
             bookmarks: store::load_bookmarks(),
@@ -273,6 +310,7 @@ impl App {
             state_flush_pending: Cell::new(false),
             session_flush_pending: Cell::new(false),
             pending_permissions: Vec::new(),
+            pending_screen_captures: Vec::new(),
             permission_settings: Vec::new(),
             next_permission_id: 1,
             permission_profiles_synced: HashSet::new(),
@@ -323,6 +361,9 @@ impl App {
         }
         if self.tabs.is_empty() {
             self.new_tab(None, true);
+        }
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), MEDIA_TIMER_ID, 2000, None);
         }
         if store::Prefs::first_run() {
             self.open_internal_page("setup");
@@ -491,6 +532,11 @@ impl App {
             opener_id: None,
             profile: webview::ControllerProfile::from_mode(!self.prefs.keep_session),
             pending_popups: Vec::new(),
+            media_audio: false,
+            media_video: false,
+            media_screen: false,
+            audio_playback: false,
+            media_poll_pending: false,
         });
         if create_now {
             self.active_id = Some(id);
@@ -671,6 +717,11 @@ impl App {
             opener_id: Some(opener_id),
             profile: opener_profile,
             pending_popups: vec![request],
+            media_audio: false,
+            media_video: false,
+            media_screen: false,
+            audio_playback: false,
+            media_poll_pending: false,
         });
         self.active_id = Some(id);
         self.sync_controller_visibility();
@@ -948,6 +999,40 @@ impl App {
                 let _ = wv4.add_FrameCreated(&h, &mut token);
             }
 
+            if let Ok(wv27) = wv.cast::<ICoreWebView2_27>() {
+                let h =
+                    ScreenCaptureStartingEventHandler::create(Box::new(move |_sender, args| {
+                        let Some(args) = args else {
+                            return Ok(());
+                        };
+                        let deferral = match args.GetDeferral() {
+                            Ok(deferral) => deferral,
+                            Err(_) => {
+                                let _ = args.SetCancel(true);
+                                return Ok(());
+                            }
+                        };
+                        let uri = args
+                            .OriginalSourceFrameInfo()
+                            .ok()
+                            .and_then(|frame| {
+                                let mut p = PWSTR::null();
+                                if frame.Source(&mut p).is_ok() {
+                                    Some(webview::take(p))
+                                } else {
+                                    None
+                                }
+                            })
+                            .unwrap_or_default();
+                        with_app(move |app| {
+                            app.on_screen_capture_requested(id, uri, args, deferral);
+                        });
+                        Ok(())
+                    }));
+                let mut token = 0;
+                let _ = wv27.add_ScreenCaptureStarting(&h, &mut token);
+            }
+
             // -- downloads
             let h = DownloadStartingEventHandler::create(Box::new(move |_s, args| {
                 if let Some(args) = args {
@@ -958,6 +1043,20 @@ impl App {
             if let Ok(w4) = wv.cast::<ICoreWebView2_4>() {
                 let mut t = 0i64;
                 let _ = w4.add_DownloadStarting(&h, &mut t);
+            }
+
+            let h = DOMContentLoadedEventHandler::create(Box::new(move |_sender, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut navigation_id = 0;
+                let _ = args.NavigationId(&mut navigation_id);
+                with_app(|app| app.on_dom_content_loaded(id, navigation_id));
+                Ok(())
+            }));
+            let mut token = 0;
+            if let Ok(wv2) = wv.cast::<ICoreWebView2_2>() {
+                let _ = wv2.add_DOMContentLoaded(&h, &mut token);
             }
 
             // -- renderer crash
@@ -982,6 +1081,24 @@ impl App {
             }));
             let mut t = 0i64;
             let _ = wv.add_ProcessFailed(&h, &mut t);
+
+            if let Ok(wv8) = wv.cast::<ICoreWebView2_8>() {
+                let h = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(
+                    move |sender, _args| {
+                        let Some(sender) = sender else {
+                            return Ok(());
+                        };
+                        let mut playing = BOOL(0);
+                        if let Ok(sender8) = sender.cast::<ICoreWebView2_8>() {
+                            let _ = sender8.IsDocumentPlayingAudio(&mut playing);
+                        }
+                        with_app(move |app| app.on_audio_playback_changed(id, playing.as_bool()));
+                        Ok(())
+                    },
+                ));
+                let mut token = 0;
+                let _ = wv8.add_IsDocumentPlayingAudioChanged(&h, &mut token);
+            }
 
             // -- keyboard
             let h = AcceleratorKeyPressedEventHandler::create(Box::new(move |_s, args| {
@@ -1056,48 +1173,106 @@ impl App {
         }
     }
 
+    fn on_screen_capture_requested(
+        &mut self,
+        tab_id: u64,
+        uri: String,
+        args: ICoreWebView2ScreenCaptureStartingEventArgs,
+        deferral: ICoreWebView2Deferral,
+    ) {
+        let origin = features::origin_of(&uri).unwrap_or(uri);
+        let action = features::site_policy_for(
+            &self.sites,
+            &origin,
+            "screen",
+            if self.prefs.keep_session {
+                "standard"
+            } else {
+                "private"
+            },
+        )
+        .unwrap_or(PermissionAction::Ask);
+        let request = ScreenCaptureRequest {
+            id: self.next_permission_id,
+            tab_id,
+            origin,
+            args,
+            deferral,
+            completed: Cell::new(false),
+        };
+        self.next_permission_id += 1;
+        match action {
+            PermissionAction::Allow => request.finish(false),
+            PermissionAction::Block => request.finish(true),
+            PermissionAction::Ask => {
+                self.pending_screen_captures.push(request);
+                self.push_state();
+            }
+        }
+    }
+
     fn resolve_permission(&mut self, id: u64, action: &str) {
-        let Some(index) = self
+        if let Some(index) = self
             .pending_permissions
             .iter()
             .position(|request| request.id == id)
-        else {
+        {
+            let request = self.pending_permissions.remove(index);
+            match action {
+                "allow_once" => request.finish(COREWEBVIEW2_PERMISSION_STATE_ALLOW, false),
+                "allow" => {
+                    self.upsert_site_permission(
+                        &request.origin,
+                        permissions::name(request.kind),
+                        PermissionAction::Allow,
+                    );
+                    request.finish(COREWEBVIEW2_PERMISSION_STATE_ALLOW, true);
+                    self.set_profile_permission(
+                        request.tab_id,
+                        request.kind,
+                        &request.origin,
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                    );
+                }
+                "block" => {
+                    self.upsert_site_permission(
+                        &request.origin,
+                        permissions::name(request.kind),
+                        PermissionAction::Block,
+                    );
+                    request.finish(COREWEBVIEW2_PERMISSION_STATE_DENY, true);
+                    self.set_profile_permission(
+                        request.tab_id,
+                        request.kind,
+                        &request.origin,
+                        COREWEBVIEW2_PERMISSION_STATE_DENY,
+                    );
+                }
+                _ => request.finish(COREWEBVIEW2_PERMISSION_STATE_DENY, false),
+            }
+            self.push_state();
             return;
-        };
-        let request = self.pending_permissions.remove(index);
-        match action {
-            "allow_once" => request.finish(COREWEBVIEW2_PERMISSION_STATE_ALLOW, false),
-            "allow" => {
-                self.upsert_site_permission(
-                    &request.origin,
-                    permissions::name(request.kind),
-                    PermissionAction::Allow,
-                );
-                request.finish(COREWEBVIEW2_PERMISSION_STATE_ALLOW, true);
-                self.set_profile_permission(
-                    request.tab_id,
-                    request.kind,
-                    &request.origin,
-                    COREWEBVIEW2_PERMISSION_STATE_ALLOW,
-                );
-            }
-            "block" => {
-                self.upsert_site_permission(
-                    &request.origin,
-                    permissions::name(request.kind),
-                    PermissionAction::Block,
-                );
-                request.finish(COREWEBVIEW2_PERMISSION_STATE_DENY, true);
-                self.set_profile_permission(
-                    request.tab_id,
-                    request.kind,
-                    &request.origin,
-                    COREWEBVIEW2_PERMISSION_STATE_DENY,
-                );
-            }
-            _ => request.finish(COREWEBVIEW2_PERMISSION_STATE_DENY, false),
         }
-        self.push_state();
+        if let Some(index) = self
+            .pending_screen_captures
+            .iter()
+            .position(|request| request.id == id)
+        {
+            let request = self.pending_screen_captures.remove(index);
+            match action {
+                "allow_once" => request.finish(false),
+                "allow" => {
+                    self.upsert_site_permission(&request.origin, "screen", PermissionAction::Allow);
+                    request.finish(false);
+                }
+                "block" => {
+                    self.upsert_site_permission(&request.origin, "screen", PermissionAction::Block);
+                    request.finish(true);
+                }
+                _ => request.finish(true),
+            }
+            self.push_state();
+        }
     }
 
     fn upsert_site_permission(
@@ -1310,7 +1485,16 @@ impl App {
         let generation = self.tabs[idx].script_generation;
 
         if self.prefs.antifp {
-            let js = privacy::antifp_js(self.seed, self.prefs.strict);
+            let js = privacy::antifp_js(
+                self.seed,
+                self.prefs.strict,
+                &self.privacy_rules,
+                if self.prefs.keep_session {
+                    "standard"
+                } else {
+                    "private"
+                },
+            );
             privacy::add_script(&wv, &js, move |sid| {
                 with_app(move |a| a.track_script(id, generation, sid))
             });
@@ -1320,6 +1504,9 @@ impl App {
                 with_app(move |a| a.track_script(id, generation, sid))
             });
         }
+        privacy::add_script(&wv, &privacy::media_observer_js(self.seed), move |sid| {
+            with_app(move |a| a.track_script(id, generation, sid))
+        });
         for us in store::load_userscripts() {
             let code = store::scoped_userscript_code(&us.code, &us.domains);
             privacy::add_script(&wv, &code, move |sid| {
@@ -1342,6 +1529,88 @@ impl App {
         if let Some(wv) = stale_webview {
             privacy::remove_scripts(&wv, &[script_id]);
         }
+    }
+
+    fn poll_media_state(&mut self) {
+        let key = privacy::media_observer_key(self.seed);
+        let key_json = serde_json::to_string(&key).unwrap_or_else(|_| "\"\"".into());
+        for tab in &mut self.tabs {
+            let (Some(webview), false) = (tab.webview.clone(), tab.media_poll_pending) else {
+                continue;
+            };
+            tab.media_poll_pending = true;
+            let id = tab.id;
+            let script = format!(
+                r#"(()=>{{try{{const observer=window[{key_json}];return JSON.stringify(observer?observer.read():{{}});}}catch(e){{return '{{}}';}}}})()"#
+            );
+            unsafe {
+                let h =
+                    ExecuteScriptCompletedHandler::create(Box::new(move |hr, result: String| {
+                        with_app(move |app| {
+                            app.on_media_state(id, if hr.is_ok() { Some(result) } else { None });
+                        });
+                        Ok(())
+                    }));
+                let _ = webview.ExecuteScript(&HSTRING::from(script), &h);
+            }
+        }
+    }
+
+    fn on_media_state(&mut self, id: u64, result: Option<String>) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        tab.media_poll_pending = false;
+        let Some(encoded) = result else {
+            return;
+        };
+        let json = serde_json::from_str::<String>(&encoded).unwrap_or(encoded);
+        let Ok(value) = serde_json::from_str::<Value>(&json) else {
+            return;
+        };
+        let media_audio = value.get("audio").and_then(Value::as_bool).unwrap_or(false);
+        let media_video = value.get("video").and_then(Value::as_bool).unwrap_or(false);
+        let media_screen = value
+            .get("screen")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let changed = tab.media_audio != media_audio
+            || tab.media_video != media_video
+            || tab.media_screen != media_screen;
+        tab.media_audio = media_audio;
+        tab.media_video = media_video;
+        tab.media_screen = media_screen;
+        if changed {
+            diagnostics::event("media_state_changed", Some(id), None, None);
+            self.push_state();
+        }
+    }
+
+    fn stop_media(&self, id: u64, kind: &str) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == id) else {
+            return;
+        };
+        let Some(webview) = tab.webview.clone() else {
+            return;
+        };
+        let key = serde_json::to_string(&privacy::media_observer_key(self.seed))
+            .unwrap_or_else(|_| "\"\"".into());
+        let kind = serde_json::to_string(kind).unwrap_or_else(|_| "\"all\"".into());
+        let script =
+            format!("(()=>{{try{{window[{key}]?.stop({kind});}}catch(e){{}}return true;}})()");
+        unsafe {
+            let _ = webview.ExecuteScript(
+                &HSTRING::from(script),
+                &ExecuteScriptCompletedHandler::create(Box::new(|_hr, _result: String| Ok(()))),
+            );
+        }
+    }
+
+    fn on_audio_playback_changed(&mut self, id: u64, playing: bool) {
+        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.audio_playback = playing;
+        }
+        self.push_state();
     }
 
     // ------------------------------------------------------------- navigation
@@ -1792,6 +2061,15 @@ impl App {
         self.push_state();
     }
 
+    fn on_dom_content_loaded(&mut self, id: u64, navigation_id: u64) {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == id) else {
+            return;
+        };
+        if tab.navigation_id == Some(navigation_id) {
+            tab.recovery_attempted = false;
+        }
+    }
+
     fn recover_tab(&mut self, id: u64) {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
             return;
@@ -1843,7 +2121,10 @@ impl App {
         let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        self.stop_media(id, "all");
         self.pending_permissions
+            .retain(|request| request.tab_id != id);
+        self.pending_screen_captures
             .retain(|request| request.tab_id != id);
         let closing_active = self.active_id == Some(id);
         let tab = self.tabs.remove(idx);
@@ -2263,6 +2544,46 @@ impl App {
         self.push_state();
     }
 
+    fn set_site_privacy(&mut self, origin: &str, profile: &str) {
+        let Some(scope) = features::normalize_site_scope(origin) else {
+            self.notice = Some("Privacy scope needs a valid site origin".into());
+            self.push_state();
+            return;
+        };
+        let profile = match profile {
+            "compatibility" => features::PrivacyProfile::Compatibility,
+            "strict" => features::PrivacyProfile::Strict,
+            _ => features::PrivacyProfile::Balanced,
+        };
+        let session = if self.prefs.keep_session {
+            "standard"
+        } else {
+            "private"
+        };
+        self.privacy_rules
+            .retain(|rule| !(rule.scope == scope && rule.session.as_deref() == Some(session)));
+        self.privacy_rules.push(features::SitePrivacyRule {
+            scope,
+            profile,
+            session: Some(session.into()),
+        });
+        match features::save_privacy_rules(&self.privacy_rules) {
+            Ok(()) => {
+                self.notice = Some(format!("Site privacy changed to {profile:?}"));
+                for index in 0..self.tabs.len() {
+                    self.reinstall_scripts(index);
+                    if let Some(webview) = self.tabs[index].webview.clone() {
+                        unsafe {
+                            let _ = webview.Reload();
+                        }
+                    }
+                }
+            }
+            Err(error) => self.notice = Some(format!("Save site privacy failed: {error}")),
+        }
+        self.push_state();
+    }
+
     fn cancel_download(&mut self, id: u64) {
         if let Some((_, op)) = self.dl_ops.iter().find(|(i, _)| *i == id) {
             unsafe {
@@ -2331,6 +2652,12 @@ impl App {
                     "title": if t.title.is_empty() { "New Tab" } else { t.title.as_str() },
                     "loading": t.loading,
                     "active": Some(t.id) == self.active_id,
+                    "media": {
+                        "audio": t.media_audio,
+                        "video": t.media_video,
+                        "screen": t.media_screen,
+                        "audio_playback": t.audio_playback,
+                    },
                 })
             })
             .collect();
@@ -2440,6 +2767,28 @@ impl App {
             .map(|e| e.1)
             .unwrap_or("Google");
         let site = self.site_snapshot(&url);
+        let mut pending_permissions: Vec<Value> = self
+            .pending_permissions
+            .iter()
+            .map(|request| {
+                json!({
+                    "id": request.id,
+                    "tab_id": request.tab_id,
+                    "origin": request.origin,
+                    "kind": permissions::name(request.kind),
+                    "state": "ask",
+                })
+            })
+            .collect();
+        pending_permissions.extend(self.pending_screen_captures.iter().map(|request| {
+            json!({
+                "id": request.id,
+                "tab_id": request.tab_id,
+                "origin": request.origin,
+                "kind": "screen",
+                "state": "ask",
+            })
+        }));
 
         json!({
             "tabs": tabs,
@@ -2474,16 +2823,7 @@ impl App {
             "tabsearch": { "open": self.tab_search_open, "query": self.tab_search_query, "hits": hits },
             "site_rules": site_rules,
             "site": site,
-            "pending_permissions": self.pending_permissions
-                .iter()
-                .map(|request| json!({
-                    "id": request.id,
-                    "tab_id": request.tab_id,
-                    "origin": request.origin,
-                    "kind": permissions::name(request.kind),
-                    "state": "ask",
-                }))
-                .collect::<Vec<_>>(),
+            "pending_permissions": pending_permissions,
             "permission_settings": self.permission_settings
                 .iter()
                 .map(|setting| json!({
@@ -2515,7 +2855,7 @@ impl App {
             "private"
         };
         let permissions: Vec<Value> = if let Some(origin) = origin.as_deref() {
-            permissions::MANAGED_KINDS
+            permissions::DISPLAY_KINDS
                 .iter()
                 .map(|kind| {
                     let policy = features::site_policy_for(&self.sites, origin, kind, session)
@@ -2542,6 +2882,12 @@ impl App {
         } else {
             Vec::new()
         };
+        let privacy_profile = origin
+            .as_deref()
+            .map(|origin| {
+                features::privacy_profile_for_session(&self.privacy_rules, origin, session)
+            })
+            .unwrap_or_default();
         let display = origin
             .as_deref()
             .unwrap_or(if url.is_empty() { "RustChrome" } else { url });
@@ -2556,6 +2902,11 @@ impl App {
                 "RustChrome page"
             },
             "permissions": permissions,
+            "privacy_profile": match privacy_profile {
+                features::PrivacyProfile::Balanced => "balanced",
+                features::PrivacyProfile::Compatibility => "compatibility",
+                features::PrivacyProfile::Strict => "strict",
+            },
         })
     }
 
@@ -2655,6 +3006,11 @@ impl App {
                 let kind = msg.kind.unwrap_or_default();
                 self.reset_site_permission(&origin, &kind);
             }
+            "mediastop" => {
+                let id = msg.id.unwrap_or_else(|| self.active_id.unwrap_or(0));
+                let kind = msg.kind.unwrap_or_else(|| "all".into());
+                self.stop_media(id, &kind);
+            }
             "permissionpolicy" => {
                 let origin = msg.origin.unwrap_or_default();
                 let kind = msg.kind.unwrap_or_default();
@@ -2673,6 +3029,11 @@ impl App {
                     _ => self.reset_site_permission(&origin, &kind),
                 }
                 self.push_state();
+            }
+            "siteprivacy" => {
+                let origin = msg.origin.unwrap_or_default();
+                let profile = msg.action.unwrap_or_else(|| "balanced".into());
+                self.set_site_privacy(&origin, &profile);
             }
             "canceldownload" => {
                 if let Some(id) = msg.id {
@@ -3366,6 +3727,7 @@ const WM_NEW_IDENTITY: u32 = WM_APP + 1;
 const WM_RECOVER_TAB: u32 = WM_APP + 2;
 const WM_FLUSH_STATE: u32 = WM_APP + 3;
 const WM_FLUSH_SESSION: u32 = WM_APP + 4;
+const MEDIA_TIMER_ID: usize = 1;
 
 /// Wipe every profile, close every tab and start fresh.
 fn run_new_identity() {
@@ -3398,6 +3760,10 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         }
         WM_SETFOCUS => {
             with_app(|a| a.focus_active_tab());
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            with_app(|a| a.poll_media_state());
             LRESULT(0)
         }
         WM_PAINT => {
@@ -3439,6 +3805,7 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             LRESULT(0)
         }
         WM_DESTROY => {
+            let _ = KillTimer(Some(hwnd), MEDIA_TIMER_ID);
             PostQuitMessage(0);
             LRESULT(0)
         }

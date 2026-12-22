@@ -73,6 +73,10 @@
     border: 2px solid var(--tab-text); border-top-color: transparent;
     animation: spin .8s linear infinite; opacity: .7;
   }
+  .tab .media-badge {
+    min-width: 14px; height: 14px; border-radius: 7px; background: var(--close-hover);
+    display: grid; place-items: center; font-size: 9px; font-weight: 700;
+  }
   @keyframes spin { to { transform: rotate(360deg); } }
   .tab .close {
     width: 18px; height: 18px; min-height: 18px; border-radius: 999px;
@@ -267,6 +271,14 @@
 <div id="panel-site" class="panel hidden">
   <div class="panel-head"><span>Site information</span><button class="fb" data-close="panel-site">✕</button></div>
   <div class="row"><div><div class="label" id="site-display">—</div><div class="hint" id="site-security">—</div></div></div>
+  <div class="row">
+    <div><div class="label">Privacy / call compatibility</div><div class="hint">Compatibility exposes standard call APIs only for this site</div></div>
+    <select id="site-privacy">
+      <option value="balanced">Balanced</option>
+      <option value="compatibility">Compatibility</option>
+      <option value="strict">Strict</option>
+    </select>
+  </div>
   <div id="site-permissions"></div>
   <div class="row"><div class="hint">Reset affects only this permission at this site. It does not delete cookies, logins, bookmarks or browsing storage.</div></div>
 </div>
@@ -445,6 +457,18 @@
       title.className = "title";
       title.textContent = t.title;
       el.appendChild(title);
+      const activeMedia = [];
+      if (t.media?.audio) activeMedia.push(["M", "Microphone active"]);
+      if (t.media?.video) activeMedia.push(["C", "Camera active"]);
+      if (t.media?.screen) activeMedia.push(["S", "Screen sharing active"]);
+      if (t.media?.audio_playback) activeMedia.push(["♪", "Audio playing"]);
+      for (const [label, titleText] of activeMedia) {
+        const badge = document.createElement("span");
+        badge.className = "media-badge";
+        badge.textContent = label;
+        badge.title = titleText;
+        el.appendChild(badge);
+      }
 
       const close = document.createElement("button");
       close.className = "close";
@@ -638,6 +662,7 @@
     const site = s.site || {};
     $("site-display").textContent = site.display || "RustChrome";
     $("site-security").textContent = site.security || "Local browser page";
+    $("site-privacy").value = site.privacy_profile || "balanced";
     const list = $("site-permissions");
     list.textContent = "";
     const pending = s.pending_permissions || [];
@@ -708,6 +733,29 @@
       add("Block", "block");
       add(request ? "Ask next time" : "Reset / Ask", "reset");
       row.appendChild(actions);
+      list.appendChild(row);
+    }
+    const active = (s.tabs || []).find((tab) => tab.active);
+    const activeMedia = [];
+    if (active?.media?.audio) activeMedia.push("audio");
+    if (active?.media?.video) activeMedia.push("video");
+    if (active?.media?.screen) activeMedia.push("screen");
+    if (activeMedia.length) {
+      const row = document.createElement("div");
+      row.className = "row";
+      const description = document.createElement("div");
+      const title = document.createElement("div");
+      title.className = "permission-title";
+      title.textContent = "Active in this tab: " + activeMedia.join(", ");
+      description.appendChild(title);
+      row.appendChild(description);
+      const stop = document.createElement("button");
+      stop.className = "link";
+      stop.textContent = "Stop";
+      stop.addEventListener("click", () => {
+        post({ cmd: "mediastop", id: active.id, kind: "all" });
+      });
+      row.appendChild(stop);
       list.appendChild(row);
     }
   }
@@ -832,6 +880,12 @@
   $("urlicon").addEventListener("click", (event) => {
     event.stopPropagation();
     openPanel("panel-site");
+  });
+  $("site-privacy").addEventListener("change", (event) => {
+    const origin = state?.site?.origin;
+    if (origin) {
+      post({ cmd: "siteprivacy", origin, action: event.target.value });
+    }
   });
   $("menu-btn").addEventListener("click", (e) => {
     e.stopPropagation();
