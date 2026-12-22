@@ -1,0 +1,255 @@
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const exe = resolve(process.argv[2] ?? "target/release/rustchrome.exe");
+const root = mkdtempSync(join(tmpdir(), "rc-browser-"));
+mkdirSync(join(root, "RustChrome"));
+let delayedCompletions = 0;
+let loadCount = 0;
+
+const server = createServer((req, res) => {
+  if (req.url?.startsWith("/redirect")) {
+    res.writeHead(302, { location: "/ok?redirected=1" });
+    res.end();
+    return;
+  }
+  if (req.url?.startsWith("/slow")) {
+    res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+    res.write("<!doctype html><title>slow-loading</title>working");
+    setTimeout(() => {
+      delayedCompletions++;
+      if (!res.writableEnded) res.end("<script>document.title='slow-finished'</script>");
+    }, 900);
+    return;
+  }
+  if (req.url?.startsWith("/counter")) {
+    loadCount++;
+    res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+    res.end(`<!doctype html><title>counter-${loadCount}</title>counter-${loadCount}`);
+    return;
+  }
+  res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+  res.end("<!doctype html><title>ok-page</title>ok-page");
+});
+
+await new Promise((resolvePromise) => server.listen(0, "127.0.0.1", resolvePromise));
+const base = `http://127.0.0.1:${server.address().port}`;
+const bad = "http://127.0.0.1:1/unreachable";
+const portPicker = createServer();
+await new Promise((resolvePromise) => portPicker.listen(0, "127.0.0.1", resolvePromise));
+const recoverPort = portPicker.address().port;
+await new Promise((resolvePromise) => portPicker.close(resolvePromise));
+let retryRequests = 0;
+const recoverServer = createServer((req, res) => {
+  if (req.url === "/recover") retryRequests++;
+  res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
+  res.end("<!doctype html><title>retry-recovered</title>retry-recovered");
+});
+const recoverUrl = `http://127.0.0.1:${recoverPort}/recover`;
+const debugPort = 9300 + Math.floor(Math.random() * 500);
+const sleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+
+async function until(label, fn, timeout = 15000) {
+  const deadline = Date.now() + timeout;
+  let last;
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn();
+      if (value) return value;
+    } catch (error) {
+      last = error;
+    }
+    await sleep(40);
+  }
+  throw new Error(`timeout: ${label}${last ? `: ${last.message}` : ""}`);
+}
+
+async function evaluate(target, expression) {
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  try {
+    return await new Promise((resolvePromise, reject) => {
+      const timer = setTimeout(() => reject(new Error("CDP evaluation timed out")), 5000);
+      ws.onerror = () => reject(new Error("CDP socket error"));
+      ws.onopen = () =>
+        ws.send(JSON.stringify({
+          id: 1,
+          method: "Runtime.evaluate",
+          params: { expression, awaitPromise: true, returnByValue: true },
+        }));
+      ws.onmessage = (event) => {
+        const response = JSON.parse(event.data);
+        if (response.id !== 1) return;
+        clearTimeout(timer);
+        const failure = response.error ?? response.result.exceptionDetails;
+        if (failure) reject(new Error(JSON.stringify(failure)));
+        else resolvePromise(response.result.result.value);
+      };
+    });
+  } finally {
+    ws.close();
+  }
+}
+
+const targets = async () =>
+  (await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json())
+    .filter((target) => target.type === "page");
+
+async function uiTarget() {
+  for (const target of await targets()) {
+    if (await evaluate(target, "!!document.getElementById('omnibox')")) return target;
+  }
+}
+
+const ui = () => until("browser UI", uiTarget, 30000);
+
+async function contentTarget() {
+  const uiPage = await uiTarget();
+  return (await targets()).find((target) => target.id !== uiPage?.id);
+}
+
+const content = () => until("content target", contentTarget);
+
+async function send(message) {
+  return evaluate(
+    await ui(),
+    `window.chrome.webview.postMessage(${JSON.stringify(message)})`,
+  );
+}
+
+async function navigate(url) {
+  await send({ cmd: "navigate", text: url });
+}
+
+let child;
+let failed = 0;
+
+function check(ok, label, detail = "") {
+  if (!ok) failed++;
+  console.log(`${ok ? "ok  " : "FAIL"} ${label}${detail ? ` (${detail})` : ""}`);
+}
+
+try {
+  child = spawn(exe, [], {
+    env: {
+      ...process.env,
+      LOCALAPPDATA: root,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}`,
+    },
+  });
+  await ui();
+
+  await navigate(`${base}/redirect`);
+  await until("redirect final URL", async () => {
+    const target = await content();
+    return target.url.startsWith(`${base}/ok?redirected=1`);
+  });
+  check(true, "redirect chain reaches its final URL");
+
+  await navigate(`${base}/ok?history=base`);
+  await until("base page", async () => (await content()).url.includes("/ok?history=base"));
+  const pageBeforeFailure = await content();
+  const historyBeforeFailure = await evaluate(pageBeforeFailure, "history.length");
+
+  await navigate(bad);
+  const errorPage = await until("genuine network error", async () => {
+    const target = await content();
+    return (await evaluate(target, "/can.t be reached/i.test(document.body?.innerText || '')")) && target;
+  });
+  const errorInfo = await evaluate(errorPage, `({
+    history: history.length,
+    text: document.body.innerText,
+    retry: !!document.querySelector("[data-action='retry']")
+  })`);
+  check(
+    errorInfo.history === historyBeforeFailure + 1,
+    "genuine error occupies the failed entry without a history-only page",
+    `history=${errorInfo.history}/${historyBeforeFailure + 1}`,
+  );
+  check(
+    errorInfo.retry,
+    "genuine network error offers Retry",
+  );
+  check(
+    errorInfo.text.includes("connection") || errorInfo.text.includes("connect"),
+    "genuine network error has a meaningful diagnostic",
+    errorInfo.text.slice(0, 80),
+  );
+
+  await send({ cmd: "back" });
+  await until("one Back returns to base page", async () => {
+    const target = await content();
+    return target.url.includes("/ok?history=base");
+  }, 4000);
+  check(true, "one Back restores the page before the failed navigation");
+
+  await send({ cmd: "forward" });
+  await until("Forward returns to the failure entry", async () => {
+    const target = await content();
+    return await evaluate(target, "/can.t be reached/i.test(document.body?.innerText || '')");
+  }, 4000);
+  check(true, "Forward restores the genuine failure entry");
+
+  await navigate(recoverUrl);
+  await until("retryable genuine error", async () => {
+    const target = await content();
+    return await evaluate(target, "!!document.querySelector(\"[data-action='retry']\")");
+  });
+  await new Promise((resolvePromise) =>
+    recoverServer.listen(recoverPort, "127.0.0.1", resolvePromise));
+  await evaluate(await content(), "document.querySelector(\"[data-action='retry']\").click()");
+  await until("Retry succeeds", async () => {
+    const target = await content();
+    return (await evaluate(target, "document.title")) === "retry-recovered";
+  });
+  check(retryRequests === 1, "Retry performs one explicit new navigation", `requests=${retryRequests}`);
+
+  await navigate(`${base}/counter`);
+  const counterBefore = await until("counter page", async () => {
+    const target = await content();
+    return target.url.includes("/counter") && (await evaluate(target, "document.title"));
+  });
+  await send({ cmd: "reload" });
+  const counterAfter = await until("counter reload", async () => {
+    const title = await evaluate(await content(), "document.title");
+    return title !== counterBefore && title;
+  });
+  check(counterAfter === "counter-2", "Reload creates a fresh document load");
+
+  await navigate(`${base}/ok?stop=base`);
+  await until("Stop base page", async () => (await content()).url.includes("/ok?stop=base"));
+  await navigate(`${base}/slow?stop=1`);
+  await sleep(100);
+  await send({ cmd: "stop" });
+  await sleep(1200);
+  const stoppedTitle = await evaluate(await content(), "document.title");
+  check(stoppedTitle !== "slow-finished", "explicit Stop is not silently retried");
+} catch (error) {
+  failed++;
+  console.error(`FAIL ${error.message}`);
+} finally {
+  if (child?.exitCode === null) {
+    execFileSync("powershell", [
+      "-NoProfile",
+      "-Command",
+      `(Get-Process -Id ${child.pid}).CloseMainWindow() | Out-Null`,
+    ]);
+    await until("RustChrome exit", () => child.exitCode !== null, 15000)
+      .catch(() => child.kill());
+  }
+  server.close();
+  if (recoverServer.listening) await new Promise((resolvePromise) => recoverServer.close(resolvePromise));
+  await sleep(500);
+  try {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
+  } catch {
+    console.warn(`could not remove ${root}`);
+  }
+}
+
+console.log(
+  failed ? `${failed} navigation check(s) failed` : "all navigation checks passed",
+);
+process.exit(failed ? 1 : 0);

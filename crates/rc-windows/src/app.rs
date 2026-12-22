@@ -80,7 +80,9 @@ struct Tab {
     /// new-tab page. Kept until a load succeeds so a cancelled navigation can
     /// be re-issued instead of leaving the tab blank.
     wants: Option<String>,
-    retries: u8,
+    /// The latest WebView2 navigation admitted for this tab. Completion
+    /// callbacks with another ID belong to a superseded request.
+    navigation_id: Option<u64>,
     loading: bool,
     is_new_tab: bool,
 }
@@ -369,7 +371,7 @@ impl App {
             zoom: self.prefs.zoom,
             scripts: Vec::new(),
             wants: Some(url),
-            retries: 0,
+            navigation_id: None,
             loading: false,
             is_new_tab: false,
         });
@@ -506,7 +508,9 @@ impl App {
                     if !allowed {
                         let _ = args.SetCancel(true);
                     }
-                    with_app(move |a| a.on_nav_starting(id, uri, allowed));
+                    let mut navigation_id = 0;
+                    let _ = args.NavigationId(&mut navigation_id);
+                    with_app(move |a| a.on_nav_starting(id, navigation_id, uri, allowed));
                 }
                 Ok(())
             }));
@@ -515,17 +519,19 @@ impl App {
 
             // -- navigation finished
             let h = NavigationCompletedEventHandler::create(Box::new(move |_s, args| {
-                let (ok, status) = match &args {
+                let (ok, status, navigation_id) = match &args {
                     Some(a) => {
                         let mut b = BOOL(0);
                         let _ = a.IsSuccess(&mut b);
                         let mut s = COREWEBVIEW2_WEB_ERROR_STATUS(0);
                         let _ = a.WebErrorStatus(&mut s);
-                        (b.as_bool(), s.0)
+                        let mut navigation_id = 0;
+                        let _ = a.NavigationId(&mut navigation_id);
+                        (b.as_bool(), s.0, navigation_id)
                     }
-                    None => (false, 0),
+                    None => (false, 0, 0),
                 };
-                with_app(move |a| a.on_nav_completed(id, ok, status));
+                with_app(move |a| a.on_nav_completed(id, navigation_id, ok, status));
                 Ok(())
             }));
             let mut t = 0i64;
@@ -858,6 +864,7 @@ impl App {
             pages::new_tab_html(&self.prefs.engine, &self.prefs.palette())
         };
         self.tabs[idx].wants = Some(String::new());
+        self.tabs[idx].navigation_id = None;
         self.tabs[idx].url.clear();
         self.tabs[idx].is_new_tab = true;
         self.tabs[idx].title = "New Tab".to_string();
@@ -874,6 +881,7 @@ impl App {
             return;
         };
         self.tabs[idx].wants = Some(url.to_string());
+        self.tabs[idx].navigation_id = None;
         self.tabs[idx].url = url.to_string();
         self.tabs[idx].is_new_tab = false;
         let hr = unsafe { wv.Navigate(&HSTRING::from(url)) };
@@ -882,30 +890,6 @@ impl App {
             self.tabs[idx].id,
             hr.is_ok()
         ));
-    }
-
-    /// A cancelled navigation leaves the tab on about:blank. Re-issue the
-    /// intended target a bounded number of times.
-    fn retry_navigation(&mut self, idx: usize) {
-        let wants = self.tabs[idx].wants.clone();
-        let Some(target) = wants else { return };
-        if self.tabs[idx].retries >= 2 {
-            self.trace(&format!(
-                "tab {} giving up after 2 retries",
-                self.tabs[idx].id
-            ));
-            return;
-        }
-        self.tabs[idx].retries += 1;
-        self.trace(&format!(
-            "tab {} retry {}: {:?}",
-            self.tabs[idx].id, self.tabs[idx].retries, target
-        ));
-        if target.is_empty() {
-            self.show_new_tab(idx);
-        } else {
-            self.load_in(idx, &target);
-        }
     }
 
     pub fn navigate_active(&mut self, input: &str) {
@@ -926,13 +910,18 @@ impl App {
         self.push_state();
     }
 
-    fn on_nav_starting(&mut self, id: u64, uri: String, allowed: bool) {
+    fn on_nav_starting(&mut self, id: u64, navigation_id: u64, uri: String, allowed: bool) {
         self.trace(&format!(
-            "tab {id} nav starting: allowed={allowed} uri={uri:?}"
+            "tab {id} nav starting: allowed={allowed} navigation_id={navigation_id} uri={uri:?}"
         ));
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            if !allowed {
+                return;
+            }
+            t.navigation_id = Some(navigation_id);
             t.loading = true;
-            if allowed && !uri.is_empty() && uri != "about:blank" {
+            if !uri.is_empty() && uri != "about:blank" {
+                t.wants = Some(uri.clone());
                 t.url = uri;
                 t.is_new_tab = false;
             }
@@ -970,38 +959,30 @@ impl App {
         self.push_state();
     }
 
-    fn on_nav_completed(&mut self, id: u64, ok: bool, status: i32) {
-        self.trace(&format!("tab {id} nav completed: ok={ok} status={status}"));
-        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-            t.loading = false;
+    fn on_nav_completed(&mut self, id: u64, navigation_id: u64, ok: bool, status: i32) {
+        self.trace(&format!(
+            "tab {id} nav completed: navigation_id={navigation_id} ok={ok} status={status}"
+        ));
+        let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        if !is_current_navigation(self.tabs[idx].navigation_id, navigation_id) {
+            self.trace(&format!(
+                "tab {id} ignored stale navigation completion {navigation_id}"
+            ));
+            return;
         }
+        self.tabs[idx].navigation_id = None;
+        self.tabs[idx].loading = false;
+
         // WebView2 cancels the initial about:blank navigation when a controller
-        // is created and we immediately load a page. That is not a failure, and
-        // it must not produce an error page or fail the smoke test.
+        // is created and we immediately load a page. A user Stop or a superseding
+        // navigation is also cancellation, not a network failure.
         let canceled = status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED.0;
-        if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
-            if ok {
-                self.tabs[idx].wants = None;
-                self.tabs[idx].retries = 0;
-            } else if canceled && self.tabs[idx].wants.is_some() {
-                self.retry_navigation(idx);
-            }
-        }
         if !ok && !canceled {
-            if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
-                let url = self.tabs[idx].url.clone();
-                if !url.is_empty() && url != "about:blank" {
-                    let html = pages::error_html(
-                        &url,
-                        &format!("Network error (status {status})."),
-                        &self.prefs.palette(),
-                    );
-                    if let Some(wv) = self.tabs[idx].webview.clone() {
-                        unsafe {
-                            let _ = wv.NavigateToString(&HSTRING::from(html));
-                        }
-                    }
-                }
+            let url = self.tabs[idx].url.clone();
+            if !url.is_empty() && url != "about:blank" {
+                self.show_navigation_error(idx, &url, status);
             }
         }
         if ok && id == self.tabs.first().map(|t| t.id).unwrap_or(0) {
@@ -1068,6 +1049,26 @@ impl App {
             self.run_probe();
         }
         self.push_state();
+    }
+
+    fn show_navigation_error(&self, idx: usize, url: &str, status: i32) {
+        let Some(wv) = self.tabs.get(idx).and_then(|t| t.webview.clone()) else {
+            return;
+        };
+        let html = pages::error_html(
+            url,
+            &format!("{} (WebView2 status {status}).", web_error_message(status)),
+            &self.prefs.palette(),
+        );
+        let html_json = serde_json::to_string(&html).unwrap_or_else(|_| "\"\"".into());
+        let script =
+            format!("(()=>{{document.open();document.write({html_json});document.close();}})()");
+        unsafe {
+            let _ = wv.ExecuteScript(
+                &HSTRING::from(script),
+                &ExecuteScriptCompletedHandler::create(Box::new(|_hr, _result: String| Ok(()))),
+            );
+        }
     }
 
     fn on_process_failed(&mut self, id: u64) {
@@ -2263,6 +2264,33 @@ fn permission_name(kind: COREWEBVIEW2_PERMISSION_KIND) -> &'static str {
     }
 }
 
+fn web_error_message(status: i32) -> &'static str {
+    match status {
+        1 => "The secure connection used a certificate for the wrong site",
+        2 => "The site's certificate has expired",
+        3 => "The client certificate could not be used",
+        4 => "The site's certificate was revoked",
+        5 => "The site's certificate is not trusted",
+        6 => "The server is unreachable",
+        7 => "The connection timed out",
+        8 => "The server returned an invalid response",
+        9 => "The connection was interrupted",
+        10 => "The server reset the connection",
+        11 => "The network connection was lost",
+        12 => "Cannot connect to the server",
+        13 => "The server name could not be resolved",
+        14 => "The navigation was canceled",
+        15 => "The redirect failed",
+        17 => "Authentication credentials are required",
+        18 => "Proxy authentication is required",
+        _ => "An unexpected network error occurred",
+    }
+}
+
+fn is_current_navigation(expected: Option<u64>, actual: u64) -> bool {
+    expected == Some(actual)
+}
+
 fn with_app_handled<F: FnOnce(&mut App) -> bool>(f: F) -> bool {
     let mut out = false;
     with_app(|a| out = f(a));
@@ -2480,5 +2508,24 @@ fn run_shutdown(hwnd: HWND) {
     }
     unsafe {
         let _ = DestroyWindow(hwnd);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_current_navigation, web_error_message};
+
+    #[test]
+    fn network_errors_are_actionable_without_bypassing_certificates() {
+        assert_eq!(web_error_message(12), "Cannot connect to the server");
+        assert!(web_error_message(5).contains("certificate"));
+        assert!(web_error_message(17).contains("Authentication"));
+    }
+
+    #[test]
+    fn stale_navigation_completions_are_ignored() {
+        assert!(is_current_navigation(Some(41), 41));
+        assert!(!is_current_navigation(Some(41), 40));
+        assert!(!is_current_navigation(None, 41));
     }
 }
