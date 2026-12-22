@@ -2004,6 +2004,7 @@ impl App {
             }
         }
         self.sync_permission_origin();
+        self.persist_session();
         self.push_state();
     }
 
@@ -3038,7 +3039,14 @@ impl App {
             }
         }
         if finished {
-            self.dl_ops.retain(|(operation_id, _)| *operation_id != id);
+            if self
+                .downloads
+                .iter()
+                .find(|item| item.id == id)
+                .is_some_and(|item| !downloads::should_keep_operation(&item.state, item.can_resume))
+            {
+                self.dl_ops.retain(|(operation_id, _)| *operation_id != id);
+            }
             let _ = downloads::save_history(&self.downloads);
         }
         self.push_state();
@@ -3453,14 +3461,14 @@ impl App {
         let downloads: Vec<Value> = self
             .downloads
             .iter()
-            .take(20)
             .map(|d| {
                 json!({
                     "id": d.id, "name": d.name, "path": d.path,
                     "state": d.state, "received": d.received, "total": d.total,
                     "speed_bps": d.speed_bps, "eta": d.eta,
                     "interrupt_reason": d.interrupt_reason,
-                    "can_resume": d.can_resume
+                    "can_resume": d.can_resume,
+                    "openable": !downloads::is_dangerous_path(&d.path)
                 })
             })
             .collect();
@@ -4225,8 +4233,13 @@ impl App {
             for tab in plan.tabs {
                 self.new_tab_record(tab, false);
             }
+            self.active_id = self.tabs.first().map(|tab| tab.id);
         }
-        self.new_tab(None, true);
+        if self.tabs.is_empty() {
+            self.new_tab(None, true);
+        } else if let Some(id) = self.active_id {
+            self.activate(id);
+        }
         self.notice = Some(if self.prefs.keep_session {
             "Standard Session: logins are kept; a new tab is ready".into()
         } else {

@@ -108,6 +108,16 @@ $median = [ordered]@{
     idle_cpu_percent_one_core = Get-Median @($results.IdleCpuPercent)
 }
 
+if ($null -eq $median.startup_ms -or $median.startup_ms -le 0) {
+    throw "performance run did not capture startup_ms"
+}
+if ($median.startup_ms -gt 1500) {
+    throw "startup median exceeded 1500 ms: $($median.startup_ms)"
+}
+if ($median.rss_kb_10s -gt 512000) {
+    throw "RSS median exceeded 500 MiB: $($median.rss_kb_10s) KB"
+}
+
 $median.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" } | Set-Content $Out
 $results | Format-Table -AutoSize
 Get-Content $Out

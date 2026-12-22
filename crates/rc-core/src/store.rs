@@ -725,7 +725,7 @@ impl BookmarkStore {
     }
 
     pub fn merge(&mut self, incoming: Self) -> (usize, usize) {
-        let existing_urls: std::collections::HashSet<String> =
+        let mut existing_urls: std::collections::HashSet<String> =
             self.flatten().into_iter().map(|item| item.url).collect();
         let mut added = 0;
         let mut skipped = 0;
@@ -736,6 +736,7 @@ impl BookmarkStore {
             added += after;
             skipped += before - after;
             if !node.is_folder() || !node.children.is_empty() {
+                existing_urls.extend(node_url_list(&node).into_iter().map(str::to_string));
                 self.roots.push(self.with_fresh_ids(node));
             }
         }
@@ -877,6 +878,17 @@ fn count_bookmarks(node: &BookmarkNode) -> usize {
     usize::from(node.url.is_some()) + node.children.iter().map(count_bookmarks).sum::<usize>()
 }
 
+fn node_url_list(node: &BookmarkNode) -> Vec<&str> {
+    let mut urls = Vec::new();
+    if let Some(url) = node.url.as_deref() {
+        urls.push(url);
+    }
+    for child in &node.children {
+        urls.extend(node_url_list(child));
+    }
+    urls
+}
+
 fn retain_new_bookmarks(node: &mut BookmarkNode, existing: &std::collections::HashSet<String>) {
     if node
         .url
@@ -911,6 +923,7 @@ pub fn load_bookmark_store() -> BookmarkStore {
         return BookmarkStore::default();
     };
     let Some(store) = BookmarkStore::from_json(&raw) else {
+        backup_unrecognized_schema(bookmarks_path(), &raw);
         return BookmarkStore::default();
     };
     if raw.trim_start().starts_with('[') {
@@ -940,6 +953,14 @@ pub fn save_bookmarks(items: &[Bookmark]) -> std::io::Result<()> {
 
 pub fn save_bookmark_store(store: &BookmarkStore) -> std::io::Result<()> {
     let path = bookmarks_path();
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if is_future_version(&raw, 2) {
+            backup_unrecognized_schema(path.clone(), &raw);
+            return Err(std::io::Error::other(
+                "bookmarks.json was written by a newer RustChrome version",
+            ));
+        }
+    }
     if path.exists()
         && std::fs::read_to_string(&path).is_ok_and(|raw| raw.trim_start().starts_with('['))
     {
@@ -950,6 +971,20 @@ pub fn save_bookmark_store(store: &BookmarkStore) -> std::io::Result<()> {
     }
     let encoded = serde_json::to_string_pretty(store)?;
     write_atomic(&path, encoded.as_bytes())
+}
+
+fn is_future_version(raw: &str, supported: u64) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64))
+        .is_some_and(|version| version > supported)
+}
+
+fn backup_unrecognized_schema(path: PathBuf, raw: &str) {
+    let backup = path.with_extension("json.bak");
+    if !backup.exists() {
+        let _ = std::fs::write(backup, raw.as_bytes());
+    }
 }
 
 fn retain_urls(nodes: &mut Vec<BookmarkNode>, desired: &std::collections::HashSet<&str>) {
@@ -1147,7 +1182,13 @@ pub fn sanitize_filename(raw: &str) -> String {
     let mut s: String = raw
         .chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+            if c.is_control()
+                || matches!(
+                    c,
+                    '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' | '\u{202a}'..='\u{202e}'
+                        | '\u{2066}'..='\u{2069}'
+                )
+            {
                 '_'
             } else {
                 c
@@ -1329,6 +1370,11 @@ mod tests {
         assert_eq!(sanitize_filename("CON.exe"), "_CON.exe");
         assert_eq!(sanitize_filename("   "), "download");
         assert_eq!(sanitize_filename("report.pdf"), "report.pdf");
+        for bidi in [
+            '\u{202a}', '\u{202b}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2069}',
+        ] {
+            assert!(!sanitize_filename(&format!("invoice{bidi}gpj.exe")).contains(bidi));
+        }
     }
 
     #[test]
@@ -1401,5 +1447,23 @@ mod tests {
             .unwrap();
         store.move_node(&first, Some(&folder), 0).unwrap();
         assert_eq!(store.find(&folder).unwrap().children[0].id, first);
+    }
+
+    #[test]
+    fn bookmark_merge_deduplicates_across_import_roots() {
+        let mut store = BookmarkStore::default();
+        let one = BookmarkStore::from_json(
+            r#"{"version":2,"roots":[
+                {"id":"a","title":"A","url":"https://same.test/","children":[]},
+                {"id":"b","title":"B","url":"https://same.test/","children":[]}]} "#,
+        )
+        .unwrap();
+        let (added, skipped) = store.merge(one);
+        assert_eq!((added, skipped), (1, 1));
+    }
+
+    #[test]
+    fn future_bookmark_schema_is_not_accepted() {
+        assert!(BookmarkStore::from_json(r#"{"version":99,"roots":[]}"#).is_none());
     }
 }

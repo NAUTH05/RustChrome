@@ -17,7 +17,12 @@ const root = mkdtempSync(join(tmpdir(), "rc-session-"));
 const dataDir = join(root, "RustChrome");
 mkdirSync(dataDir);
 
-const server = createServer((_req, res) => {
+const server = createServer((req, res) => {
+  if (req.url?.startsWith("/redirect-session")) {
+    res.writeHead(302, { location: "/redirected-final" });
+    res.end();
+    return;
+  }
   res.writeHead(200, { "content-type": "text/html", "cache-control": "no-store" });
   res.end("<!doctype html><title>session test</title>");
 });
@@ -155,6 +160,7 @@ const webviewProcesses = () =>
 
 // "window" is the title-bar close button, "menu" is Quit in the browser menu.
 async function close(how = "window") {
+  if (child?.killed || child?.exitCode !== null) return;
   if (how === "menu") {
     await send({ cmd: "quit" }).catch(() => {});
   } else {
@@ -235,6 +241,12 @@ try {
 
   await send({ cmd: "setpref", key: "keep_session", value: false });
   await sleep(1000);
+  const privateTabCount = await evaluate(
+    await uiTarget(),
+    "window.__rustChromeState.tabs.length",
+  );
+  if (privateTabCount !== 1) failed++;
+  console.log(`${privateTabCount === 1 ? "ok  " : "FAIL"} Standard to Private creates exactly one startup tab`);
   await expectData(GONE, "Standard to Private: open tabs move to the InPrivate profile");
   await close();
   await launch(true);
@@ -405,6 +417,25 @@ try {
     return tabs.length > 0 && !tabs.some((tab) => tab.pinned) && true;
   });
   console.log(`${privatePinGone ? "ok  " : "FAIL"} Private pinned tabs are temporary and never restore`);
+
+  await visit();
+  await send({ cmd: "navigate", text: `${site}redirect-session` });
+  await until("redirect final URL", async () => {
+    const current = (await targets()).find((target) =>
+      target.url.endsWith("/redirected-final"));
+    return current && current.url;
+  });
+  await new Promise((resolveExit) => {
+    child.once("exit", resolveExit);
+    child.kill();
+  });
+  const redirectedSession = JSON.parse(
+    readFileSync(join(dataDir, "session.json"), "utf8"),
+  );
+  const persistedFinal = redirectedSession.tab_records?.some((tab) =>
+    tab.url.endsWith("/redirected-final"));
+  if (!persistedFinal) failed++;
+  console.log(`${persistedFinal ? "ok  " : "FAIL"} Crash restore persists the committed redirect URL`);
   await close();
 } catch (e) {
   failed++;

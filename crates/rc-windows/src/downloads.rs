@@ -151,10 +151,16 @@ pub fn history_path() -> PathBuf {
 }
 
 pub fn load_history() -> Vec<Item> {
-    std::fs::read_to_string(history_path())
+    let mut history: Vec<Item> = std::fs::read_to_string(history_path())
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for item in &mut history {
+        item.can_resume = false;
+        item.last_sample_ms = 0;
+        item.speed_bps = 0;
+    }
+    history
 }
 
 pub fn save_history(items: &[Item]) -> Result<(), String> {
@@ -186,6 +192,12 @@ pub fn open_dir(dir: &Path) {
 }
 
 pub fn open_file(path: &str) -> Result<(), String> {
+    if is_dangerous_path(path) {
+        return Err(
+            "For safety, executable downloads must be reviewed in their folder before opening"
+                .into(),
+        );
+    }
     let file = HSTRING::from(path);
     let handle = unsafe {
         ShellExecuteW(
@@ -202,6 +214,21 @@ pub fn open_file(path: &str) -> Result<(), String> {
     } else {
         Ok(())
     }
+}
+
+pub fn is_dangerous_path(path: &str) -> bool {
+    const DANGEROUS: &[&str] = &[
+        "exe", "com", "msi", "msp", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
+        "scr", "hta", "lnk", "url", "jar", "reg",
+    ];
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| DANGEROUS.contains(&extension.to_ascii_lowercase().as_str()))
+}
+
+pub fn should_keep_operation(state: &str, can_resume: bool) -> bool {
+    can_resume && state == "interrupted"
 }
 
 #[cfg(test)]
@@ -249,5 +276,16 @@ mod tests {
             interrupt_reason(COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT),
             "Network timeout"
         );
+    }
+
+    #[test]
+    fn dangerous_download_types_are_not_opened() {
+        assert!(is_dangerous_path("invoice.pdf.exe"));
+        assert!(is_dangerous_path("script.PS1"));
+        assert!(!is_dangerous_path("invoice.pdf"));
+        assert!(!is_dangerous_path("archive.zip"));
+        assert!(should_keep_operation("interrupted", true));
+        assert!(!should_keep_operation("interrupted", false));
+        assert!(open_file("invoice\u{202e}gpj.exe").is_err());
     }
 }

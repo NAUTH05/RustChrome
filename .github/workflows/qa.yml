@@ -2,7 +2,7 @@ name: QA
 
 on:
   push:
-    branches: ["main", "feat/qa", "feat/beta", "fix/audit", "release/0.2.1", "release/0.2.2", "development"]
+    branches: ["main", "feat/qa", "feat/beta", "fix/audit", "release/0.2.1", "release/0.2.2", "development", "feat/daily-usability-upgrade"]
   pull_request:
   workflow_dispatch:
 

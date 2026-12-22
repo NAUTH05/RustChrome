@@ -73,7 +73,9 @@ tabs and recently closed URLs are not persisted.
 - Only exact options/action URLs for enabled installed extension IDs pass the
   navigation gate. Prefix or substring extension IDs are rejected.
 - Download destinations remain inside one configured absolute directory and
-  retain filename sanitization/collision protection.
+  retain filename sanitization/collision protection. Unicode bidi controls are
+  stripped, and executable/script/shortcut types cannot use the Open action;
+  users must review them in the containing folder.
 - Extension content scripts and ordinary pages cannot receive or invoke the
   privileged host-message bridge.
 

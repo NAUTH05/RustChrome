@@ -43,7 +43,10 @@ writeFileSync(
     }],
   }),
 );
-writeFileSync(join(fixture, "worker.js"), "chrome.runtime.onInstalled.addListener(() => {});\n");
+writeFileSync(
+  join(fixture, "worker.js"),
+  "chrome.runtime.onInstalled.addListener(() => chrome.storage.local.set({ worker: 'ready' }));\n",
+);
 writeFileSync(
   join(fixture, "content.js"),
   "document.documentElement.dataset.rcExtension = 'yes';",
@@ -57,9 +60,9 @@ writeFileSync(
   `(async () => {
     const manifest = chrome.runtime.getManifest();
     await chrome.storage.local.set({ probe: "stored" });
-    const value = await chrome.storage.local.get("probe");
+    const value = await chrome.storage.local.get(["probe", "worker"]);
     document.documentElement.dataset.extension =
-      manifest.manifest_version + ":" + value.probe;
+      manifest.manifest_version + ":" + value.probe + ":" + value.worker;
   })();`,
 );
 writeFileSync(join(fixture, "popup.html"), "<!doctype html><title>MV3 action</title>action page");
@@ -155,7 +158,7 @@ try {
   );
   const baselineExtensions = await until("baseline native extension inventory", async () => {
     const state = await evaluate(chrome, "window.__rustChromeState");
-    return Array.isArray(state?.extensions) && state.extensions.length;
+    return Array.isArray(state?.extensions) && state.extensions;
   });
 
   await send({ cmd: "extensioninstall", text: invalid });
@@ -166,7 +169,7 @@ try {
     "window.__rustChromeState?.extensions?.length ?? -1",
   );
   check(
-    invalidCount === baselineExtensions,
+    invalidCount === baselineExtensions.length,
     "Manifest V2 installation is rejected",
     `count=${invalidCount}`,
   );
@@ -231,7 +234,7 @@ try {
     (await targets()).find((target) =>
       target.url.startsWith(`chrome-extension://${extension.id}/options.html`)));
   await until("MV3 service worker storage probe", async () =>
-    (await evaluate(options, "document.documentElement.dataset.extension")) === "3:stored");
+    (await evaluate(options, "document.documentElement.dataset.extension")) === "3:stored:ready");
   check(true, "extension options page, runtime manifest and storage APIs work");
 
   await send({ cmd: "extensionpin", target: extension.id, allow: true });

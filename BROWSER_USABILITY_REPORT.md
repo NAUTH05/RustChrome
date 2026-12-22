@@ -147,8 +147,8 @@ Final local results:
 | --- | --- |
 | `cargo fmt --all -- --check` | passed |
 | `cargo clippy -p rc-core -p rustchrome-win --all-targets -- -D warnings` | passed |
-| `rc-core` tests | 71 passed |
-| Windows unit tests | 17 passed |
+| `rc-core` tests | 74 passed |
+| Windows unit tests | 19 passed |
 | Session/startup/pin E2E | all passed |
 | Browser/tab/lifecycle/security E2E | all passed |
 | Bookmark E2E | all passed |
@@ -166,22 +166,26 @@ Five-run median, Windows 12-core host, same release executable:
 
 | Metric | Previous verified baseline | Final | Change |
 | --- | ---: | ---: | ---: |
-| Startup | 435 ms | 417 ms | -18 ms / -4.1% |
-| RSS at 10 s | 405,668 KB | 403,696 KB | -0.5% |
-| Idle CPU / 5 s | 94 ms | 78 ms | -17.0% |
-| Idle CPU, one core | 1.88% | 1.56% | -0.32 pp |
+| Startup | 435 ms | 570 ms | +135 ms / +31.0% |
+| RSS at 10 s | 405,668 KB | 402,808 KB | -0.7% |
+| Idle CPU / 5 s | 94 ms | 141 ms | +50.0% |
+| Idle CPU, one core | 1.88% | 2.81% | +0.93 pp |
 | Process count | 8 | 8 | unchanged |
 
-Native extension execution is opt-in specifically to avoid imposing the
-additional environment/profile cost on users who do not install extensions.
+Native extension execution is opt-in to avoid its environment cost for users who
+do not install extensions. Startup is still slower than the previous 0.2.5
+baseline because the privileged chrome contains substantially more settings,
+bookmark and extension UI. A repeated sample showed high host idle-CPU variance;
+the table reports the latest 141 ms median run rather than
+claiming a universal improvement.
 
 ## Release artifact
 
 - `target/release/rustchrome.exe`
 - File version: `0.2.5.0`
-- Size: 1,934,848 bytes
+- Size: 1,946,112 bytes
 - SHA-256:
-  `2E31E34FAA8E75102DB38A4F16DA31FE0F4AEE2FA574C0A1D393AF09C47364FA`
+  `62346892411AB80F17554004B9AD47A2C37FCF5172085E8A8BBC8051A82B9199`
 
 ## Commits
 
@@ -191,5 +195,8 @@ additional environment/profile cost on users who do not install extensions.
 4. `156becf` — tab context/audio controls and customization.
 5. `560b375` — native MV3 extension system.
 6. `c6cf2d4` — downloads and performance controls.
+7. Final review fixes: safe download opening, future-schema backup protection,
+   import deduplication, mode-switch/redirect persistence, extended E2E/CI
+   coverage and performance gates.
 
 Documentation-only final commit follows this report.

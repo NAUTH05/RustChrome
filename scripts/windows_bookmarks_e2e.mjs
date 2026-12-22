@@ -165,11 +165,19 @@ try {
     "Escape closes bookmark overflow",
   );
 
-  await evaluate(chrome, `document.getElementById("bookmarks").style.width = "1400px"`);
+  await evaluate(chrome, `document.getElementById("bookmarks").style.width = "1100px"`);
+  await command(chrome, "Emulation.setDeviceMetricsOverride", {
+    width: 1600,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
   await sleep(200);
   const wide = await evaluate(chrome,
     `document.querySelectorAll("#bookmark-items > .bm.hidden").length`);
   check(wide < narrow.hidden, "bookmark visibility recalculates after resize", `hidden=${wide}`);
+  await command(chrome, "Emulation.clearDeviceMetricsOverride");
+  await sleep(100);
 
   await command(chrome, "Emulation.setDeviceMetricsOverride", {
     width: 700,

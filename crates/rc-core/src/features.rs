@@ -552,6 +552,13 @@ impl SessionState {
             .ok()
             .and_then(|value| value.get("version").and_then(Value::as_u64))
             .unwrap_or(1);
+        if raw_version > 2 {
+            let backup = Self::path().with_extension("json.bak");
+            if !backup.exists() {
+                let _ = std::fs::write(backup, raw.as_bytes());
+            }
+            return Self::default();
+        }
         let state = Self::from_json(&raw);
         let legacy = raw_version < 2;
         if legacy {
@@ -565,6 +572,13 @@ impl SessionState {
     }
 
     pub fn from_json(raw: &str) -> Self {
+        let raw_version = serde_json::from_str::<Value>(raw)
+            .ok()
+            .and_then(|value| value.get("version").and_then(Value::as_u64))
+            .unwrap_or(1);
+        if raw_version > 2 {
+            return Self::default();
+        }
         let mut state: Self = serde_json::from_str(raw).unwrap_or_default();
         if state.tab_records.is_empty() && !state.tabs.is_empty() {
             state.tab_records = state
@@ -587,6 +601,22 @@ impl SessionState {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::path();
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            let version = serde_json::from_str::<Value>(&raw)
+                .ok()
+                .and_then(|value| value.get("version").and_then(Value::as_u64))
+                .unwrap_or(1);
+            if version > 2 {
+                let backup = path.with_extension("json.bak");
+                if !backup.exists() {
+                    let _ = std::fs::write(&backup, raw.as_bytes());
+                }
+                return Err(std::io::Error::other(
+                    "session.json was written by a newer RustChrome version",
+                ));
+            }
+        }
         let mut state = self.clone();
         state.version = 2;
         if state.tab_records.is_empty() && !state.tabs.is_empty() {
@@ -607,7 +637,7 @@ impl SessionState {
             .collect();
         let tmp = Self::path().with_extension("tmp");
         std::fs::write(&tmp, serde_json::to_string_pretty(&state)?)?;
-        std::fs::rename(&tmp, Self::path())
+        std::fs::rename(&tmp, path)
     }
 
     pub fn record_tabs(&self) -> Vec<SessionTab> {
@@ -1223,6 +1253,11 @@ mod tests {
                 .map(|tab| tab.url)
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn future_session_schema_does_not_deserialize_as_v2() {
+        assert!(!SessionState::from_json(r#"{"version":99,"dirty":true,"tabs":[]}"#).dirty);
     }
 
     #[test]

@@ -1509,8 +1509,9 @@
       if (d.state === "completed") {
         const open = document.createElement("button");
         open.className = "link";
-        open.textContent = "Open";
-        open.addEventListener("click", () => post({ cmd: "opendownload", id: d.id }));
+        open.textContent = d.openable ? "Open" : "Review in folder";
+        open.addEventListener("click", () =>
+          post({ cmd: d.openable ? "opendownload" : "reveal", id: d.id }));
         row.appendChild(open);
         const b = document.createElement("button");
         b.className = "link";

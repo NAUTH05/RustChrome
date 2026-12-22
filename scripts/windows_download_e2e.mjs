@@ -26,9 +26,11 @@ const server = createServer((request, response) => {
     response.end();
     return;
   }
+  const dangerous = request.url?.includes("/dangerous");
+  const filename = dangerous ? "invoice.gpj.exe" : `${request.url.split("/").pop()}.bin`;
   response.writeHead(200, {
     "content-type": "application/octet-stream",
-    "content-disposition": `attachment; filename="${request.url.split("/").pop()}.bin"`,
+    "content-disposition": `attachment; filename="${filename}"`,
     "content-length": payload.length,
     "cache-control": "no-store",
   });

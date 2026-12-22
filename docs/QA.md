@@ -125,8 +125,8 @@ Reported honestly. Nothing here is a roadmap promise.
 7. **Private Session on Windows is an isolated InPrivate profile, not the
    Linux-style ephemeral context.** Private data is cleared on exit, while
    the separate Standard profile is never touched by Private cleanup.
-8. **Bookmarks are flat.** No folders in the UI, no drag and drop, no "save as"
-   for export.
+8. **Linux bookmarks remain flat in the GTK UI.** The shared store and Windows
+   UI support folders; Linux still consumes the backward-compatible flat view.
 
 ### 0.2.5 runs
 
@@ -159,7 +159,8 @@ QA: https://github.com/RustChrome/RustChrome/actions/runs/50513594214 (Linux + W
 
 * No GPU/hardware acceleration verification — untested, may be used or not
   depending on the engine.
-* No extensions beyond userscripts. No Web Store, no `chrome.*` APIs.
+* Linux has userscripts only. Windows supports opt-in unpacked MV3 extensions
+  through WebView2, but not Web Store/CRX installation or host action popups.
 * No password manager, no autofill, no sync, no accounts, no telemetry.
 * No ad or tracker blocker. Neither engine exposes a request-blocking API here;
   tracking prevention (Windows) and ITP (Linux) are engine heuristics, not a

@@ -160,6 +160,18 @@ pub fn prepare_install(source: &Path) -> Result<PreparedExtension, String> {
     collect_string_path(&manifest, &["options_page"], &mut referenced);
     collect_string_path(&manifest, &["options_ui", "page"], &mut referenced);
     collect_string_path(&manifest, &["action", "default_popup"], &mut referenced);
+    collect_string_path(&manifest, &["side_panel", "default_path"], &mut referenced);
+    collect_string_path(&manifest, &["devtools_page"], &mut referenced);
+    collect_path_map(&manifest, "icons", &mut referenced);
+    collect_nested_path_map(&manifest, "action", "default_icon", &mut referenced);
+    if let Some(overrides) = manifest
+        .get("chrome_url_overrides")
+        .and_then(Value::as_object)
+    {
+        for path in overrides.values().filter_map(Value::as_str) {
+            referenced.push(path.to_string());
+        }
+    }
     if let Some(scripts) = manifest.get("content_scripts").and_then(Value::as_array) {
         for script in scripts {
             collect_path_array(script, "js", &mut referenced);
@@ -499,6 +511,24 @@ fn collect_path_array(value: &Value, key: &str, out: &mut Vec<String>) {
     }
 }
 
+fn collect_path_map(value: &Value, key: &str, out: &mut Vec<String>) {
+    if let Some(paths) = value.get(key) {
+        if let Some(path) = paths.as_str() {
+            out.push(path.to_string());
+        } else if let Some(paths) = paths.as_object() {
+            for path in paths.values().filter_map(Value::as_str) {
+                out.push(path.to_string());
+            }
+        }
+    }
+}
+
+fn collect_nested_path_map(value: &Value, object: &str, key: &str, out: &mut Vec<String>) {
+    if let Some(object) = value.get(object) {
+        collect_path_map(object, key, out);
+    }
+}
+
 fn manifest_path_value(manifest: &Value, key: &str) -> Option<String> {
     manifest
         .get(key)
@@ -636,6 +666,22 @@ mod tests {
         assert!(resolve_manifest_file(&root, "../secret.js").is_err());
         assert!(resolve_manifest_file(&root, "C:\\secret.js").is_err());
         assert!(resolve_manifest_file(&root, "scripts/main.js").is_ok());
+    }
+
+    #[test]
+    fn manifest_resource_paths_include_icons_and_pages() {
+        let manifest = serde_json::json!({
+            "icons": {"16": "icons/16.png"},
+            "action": {"default_icon": {"32": "icons/32.png"}},
+            "devtools_page": "devtools.html",
+            "side_panel": {"default_path": "side.html"}
+        });
+        let mut paths = Vec::new();
+        collect_path_map(&manifest, "icons", &mut paths);
+        collect_nested_path_map(&manifest, "action", "default_icon", &mut paths);
+        collect_string_path(&manifest, &["devtools_page"], &mut paths);
+        collect_string_path(&manifest, &["side_panel", "default_path"], &mut paths);
+        assert_eq!(paths.len(), 4);
     }
 
     #[test]
