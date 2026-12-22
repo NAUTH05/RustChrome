@@ -97,8 +97,9 @@ Reported honestly. Nothing here is a roadmap promise.
    GTK shell's own list.
 4. **Linux downloads have no manager.** A completion dialog only: no list, no
    cancel, no progress, no resume.
-5. **Windows window title only updates on load.** It shows the active page
-   title, but a tab switch does not refresh it until the next title change.
+5. **Userscript consent is local policy, not a sandbox.** A script enabled for
+   a domain still has that page's privileges; the domain scope limits when it
+   runs, not what it can do after consent.
 6. **No "restore session?" prompt.** Crash recovery is silent: if the last run
    ended badly and restore is enabled, the tabs come back without asking.
 7. **Private Session on Windows is an isolated InPrivate profile, not the

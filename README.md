@@ -70,13 +70,15 @@ not "you".
 This makes you one of many. It is **not** anonymity: it does not hide your IP address,
 and it is not Tor.
 
-**Private Session by default.** Closing the browser clears the entire web data store
-first — cookies, localStorage, IndexedDB, service workers, caches, HSTS — and only then
-exits. Switch to a Standard Session in Settings if you want to stay signed in. Need a
-clean slate mid‑session? **⋮ → New identity** wipes everything, rotates the canvas salt
-and hands you a single fresh tab.
+**Private Session by default.** Standard and Private profiles are isolated. Closing a
+Private Session clears only its cookies, localStorage, IndexedDB, service workers and
+cache; saved Standard logins are untouched. Switch to Standard in Settings to stay
+signed in. Need a clean slate mid-session? **⋮ → New identity** asks for confirmation,
+clears only the active profile, rotates the canvas salt and opens one fresh tab.
 
-**No history file. None.** There is no history database to leak, subpoena or sync.
+**No browsing-history database.** Standard crash recovery stores open-tab URLs;
+Private Session never persists tab or recently-closed URLs. There is no history
+database to sync.
 
 **Zero telemetry.** No analytics, no crash pings, no update checks, no "anonymous usage
 statistics". The only connections made are the pages you ask for.

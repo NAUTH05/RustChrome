@@ -26,7 +26,7 @@ test harness that measures what a page can see.
 | Hyperlink auditing (`ping`) | `enable-hyperlink-auditing(false)` | `--no-pings` |
 | Session cleanup | **ephemeral WebKit context**: nothing is written to disk at all | Private Session: only the InPrivate profile is cleared on exit. Standard Session: data is kept |
 | Local storage / IndexedDB / service workers | in memory only (ephemeral) | Private Session: in the in-private profile, cleared on exit |
-| Cache | memory only | Private Session: disk cache in the profile, cleared on exit |
+| Cache | memory only | Private Session: isolated profile cache, cleared on exit |
 | Tracking behaviour | ITP; no per-request counts available | Microsoft's tracking-prevention list; no counts available |
 | New identity | clears only the active session, closes every tab, **rotates the canvas seed** | same |
 

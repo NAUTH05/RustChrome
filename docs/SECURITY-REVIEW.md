@@ -22,23 +22,27 @@ runtime or WebKitGTK package, and the sites' own security.
 `rc_core::is_allowed_navigation`: http, https, `about:`, `data:text/html` for our
 own pages, and nothing else. `javascript:` and unknown schemes are refused.
 
-**UI webview.** It may only load the document we write to disk ourselves. It has
-no host objects, no devtools, and permission requests are denied. The message
-bridge is one-way JSON: the UI can ask for an action, it cannot reach a page.
+**UI webview.** It accepts only its exact virtual-host bootstrap (or the explicit
+inline fallback). External navigation is cancelled, `WebMessageReceived` checks
+the source, host objects/devtools are disabled, and ordinary page WebViews cannot
+dispatch privileged messages.
 
 **Downloads.** `downloads.rs` sanitises the suggested name (traversal, control
 characters, Windows reserved device names), picks the Downloads directory, and
 resolves collisions without overwriting. Three unit tests cover it.
 
-**Userscripts.** Installed files are read from the userscripts directory and
-injected at document start. They run with page privileges — a userscript is
-executed code, not a sandbox — and that is stated in the UI.
+**Userscripts.** Discovered files are disabled by default. The user must enable
+each script and provide one or more domains; the host wrapper runs the script only
+in matching frames. A userscript is still executable code with page privileges,
+not a sandbox. Linux downloads require HTTPS and reject HTTP redirects.
 
 **Permissions.** Windows consults per-site rules, default deny. Linux denies
 every request unconditionally, which is stricter but less useful.
 
 **Session data.** Private Session is the default: an ephemeral WebKit context on
-Linux, InPrivate tabs on Windows with `ClearBrowsingDataAll` on exit.
+Linux and an isolated InPrivate profile on Windows. Shutdown clears only that
+active Private context/profile; it never clears saved Standard state. Private
+tabs and recently closed URLs are not persisted.
 
 ## Findings from this review
 
@@ -51,13 +55,19 @@ Linux, InPrivate tabs on Windows with `ClearBrowsingDataAll` on exit.
 | Bookmark titles and URLs were interpolated into `about:rustchrome-bookmarks` HTML, allowing markup injection and `javascript:` links. Now escaped at render time and limited to absolute HTTP(S) links (PR #17), with regression tests. | Fixed in 0.2.5 |
 | Windows stale shortcut #18 fixed (stable shortcut working directory + uninstall script). Linux #16: system window controls retained; tab strip and toolbar New tab controls added. | Fixed in 0.2.5 |
 | The COM-heavy modules had no `SAFETY:` rationale. Each now states its threading contract. | Fixed |
+| The privileged Windows chrome accepted unvalidated messages and did not cancel external navigation. | Fixed: exact origin + source checks, denied navigation, E2E |
+| Private exit/New Identity could clear the Standard profile on Windows and Linux. | Fixed: mode-scoped active contexts/profiles, E2E |
+| Userscripts executed automatically over all pages; Linux accepted non-HTTPS downloads. | Fixed: consent, domain policy, legacy default-off, HTTPS-only redirects |
+| Imported bookmarks could carry non-HTTP schemes on Windows. | Fixed: shared absolute HTTP(S) validation across import/render/load |
 
 ## Known weaknesses, stated plainly
 
 * **No process sandbox of our own.** We rely entirely on the engine's sandbox.
   There is no separate low-integrity process for the UI.
 * **Userscripts are arbitrary code** with the privileges of the page they run in.
-* **The Windows private session leaves engine caches on disk** (`docs/QA.md`, 7).
+* **The Windows private session leaves engine-level data outside page storage**
+  in the user-data folder (`docs/QA.md`, 7), although the Private page profile
+  is cleared on exit.
 * **No certificate bypass exists** — and nothing verifies that either.
 * **No fuzzing, no MIRI, no sanitizers.** `cargo audit` runs on every push; that
   covers known advisories in dependencies, not our own logic.

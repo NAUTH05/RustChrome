@@ -70,8 +70,9 @@ Out of scope, because it is not our code:
 * There is no process sandbox beyond what the engine provides.
 * The Windows build runs with the user's privileges; there is no separate
   low-integrity process of our own.
-* Private Session avoids writing browsing data to disk, but the WebView2
-  user-data folder still exists with engine caches (`docs/QA.md`, bug 7).
+* Private Session uses an isolated WebView2 InPrivate profile. It clears that
+  profile on exit and never clears the separate Standard profile; the WebView2
+  user-data folder still exists for engine-level data (`docs/QA.md`, item 7).
 * The anti-fingerprinting work reduces uniqueness; it does not provide
   anonymity.
 

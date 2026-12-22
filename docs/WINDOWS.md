@@ -77,7 +77,7 @@ data before exiting.
 |---|---|
 | `%LOCALAPPDATA%\RustChrome\prefs.json` | settings |
 | `%LOCALAPPDATA%\RustChrome\bookmarks.json` | bookmarks |
-| `%LOCALAPPDATA%\RustChrome\userscripts\` | `.js` files injected into every page |
+| `%LOCALAPPDATA%\RustChrome\userscripts\` | discovered `.js` files; disabled until approved for explicit domains |
 | `%LOCALAPPDATA%\RustChrome\UserData\` | WebView2 user-data folder containing the isolated Standard and InPrivate profiles |
 | `%USERPROFILE%\Downloads` | downloads |
 
