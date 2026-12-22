@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -7,6 +7,26 @@ import { join, resolve } from "node:path";
 const exe = resolve(process.argv[2] ?? "target/release/rustchrome.exe");
 const root = mkdtempSync(join(tmpdir(), "rc-browser-"));
 mkdirSync(join(root, "RustChrome"));
+mkdirSync(join(root, "RustChrome", "userscripts"));
+writeFileSync(
+  join(root, "RustChrome", "userscripts", "allowed.js"),
+  "window.__rustChromeAllowedScript = true;\n",
+);
+writeFileSync(
+  join(root, "RustChrome", "userscripts", "wrong-domain.js"),
+  "window.__rustChromeWrongDomainScript = true;\n",
+);
+writeFileSync(
+  join(root, "RustChrome", "userscripts", "legacy.js"),
+  "window.__rustChromeLegacyScript = true;\n",
+);
+writeFileSync(
+  join(root, "RustChrome", "userscripts.json"),
+  JSON.stringify([
+    { name: "allowed", enabled: true, domains: ["127.0.0.1"] },
+    { name: "wrong-domain", enabled: true, domains: ["not-this-host.test"] },
+  ]),
+);
 let delayedCompletions = 0;
 let loadCount = 0;
 
@@ -175,6 +195,39 @@ try {
     return target.url.startsWith(`${base}/ok?redirected=1`);
   });
   check(true, "redirect chain reaches its final URL");
+  const scriptState = await evaluate(
+    await content(),
+    `({
+      allowed: window.__rustChromeAllowedScript === true,
+      wrongDomain: "__rustChromeWrongDomainScript" in window,
+      legacy: "__rustChromeLegacyScript" in window
+    })`,
+  );
+  check(
+    scriptState.allowed && !scriptState.wrongDomain && !scriptState.legacy,
+    "userscripts require consent and run only on allowed domains",
+    JSON.stringify(scriptState),
+  );
+  await send({
+    cmd: "userscriptpolicy",
+    label: "allowed",
+    allow: false,
+    domains: ["127.0.0.1"],
+  });
+  await until("disabled userscript removed", async () => {
+    const marker = await evaluate(await content(), `"__rustChromeAllowedScript" in window`);
+    return marker === false;
+  });
+  check(true, "disabling a userscript removes it on the next reload");
+  await send({
+    cmd: "userscriptpolicy",
+    label: "allowed",
+    allow: true,
+    domains: ["127.0.0.1"],
+  });
+  await until("re-enabled userscript", async () =>
+    (await evaluate(await content(), "window.__rustChromeAllowedScript === true")));
+  check(true, "explicitly re-enabling a domain-scoped userscript works");
 
   await navigate(`${base}/ok?history=base`);
   await until("base page", async () => (await content()).url.includes("/ok?history=base"));

@@ -692,7 +692,8 @@ impl App {
             });
         }
         for us in store::load_userscripts() {
-            privacy::add_script(&wv, &us.code, move |sid| {
+            let code = store::scoped_userscript_code(&us.code, &us.domains);
+            privacy::add_script(&wv, &code, move |sid| {
                 with_app(move |a| a.track_script(id, generation, sid))
             });
         }
@@ -1805,6 +1806,14 @@ impl App {
             "notice": self.notice,
             "downloads_dir": downloads::downloads_dir().to_string_lossy(),
             "userscripts_dir": store::userscript_dir().to_string_lossy(),
+            "userscripts": store::userscript_catalog()
+                .iter()
+                .map(|policy| json!({
+                    "name": policy.name,
+                    "enabled": policy.enabled,
+                    "domains": policy.domains,
+                }))
+                .collect::<Vec<_>>(),
         })
     }
 
@@ -1991,6 +2000,30 @@ impl App {
                             let _ = wv.Reload();
                         }
                     }
+                }
+                self.push_state();
+            }
+            "userscriptpolicy" => {
+                let name = msg.label.unwrap_or_default();
+                let enabled = msg.allow.unwrap_or(false);
+                let domains = msg.domains.unwrap_or_default();
+                match store::save_userscript_policy(&name, enabled, &domains) {
+                    Ok(()) => {
+                        self.notice = Some(if enabled {
+                            format!("Enabled userscript {name}")
+                        } else {
+                            format!("Disabled userscript {name}")
+                        });
+                        for index in 0..self.tabs.len() {
+                            self.reinstall_scripts(index);
+                            if let Some(webview) = self.tabs[index].webview.clone() {
+                                unsafe {
+                                    let _ = webview.Reload();
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => self.notice = Some(error),
                 }
                 self.push_state();
             }

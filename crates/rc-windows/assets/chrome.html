@@ -308,6 +308,7 @@
       <button class="link" data-act="reloaduserscripts">Reload</button>
     </div>
   </div>
+  <div id="userscript-list" class="list"></div>
 
   <div class="row">
     <div><div class="label">Session</div><div class="hint">Private and Standard are isolated; switching closes every tab and starts blank</div></div>
@@ -500,6 +501,46 @@
     }
     if (sel.value !== s.prefs.engine) sel.value = s.prefs.engine;
     $("us-dir").textContent = s.userscripts_dir;
+    const usList = $("userscript-list");
+    if (!usList.contains(document.activeElement)) {
+      usList.textContent = "";
+      if (!s.userscripts || !s.userscripts.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = "No scripts found. Dropped scripts are disabled until reviewed.";
+        usList.appendChild(empty);
+      } else {
+        for (const script of s.userscripts) {
+          const row = document.createElement("div");
+          row.className = "row";
+          const text = document.createElement("div");
+          const label = document.createElement("div");
+          label.className = "label";
+          label.textContent = script.name;
+          const hint = document.createElement("div");
+          hint.className = "hint";
+          hint.textContent = script.enabled ? "Enabled on the domains below" : "Disabled until consent and domains are provided";
+          text.append(label, hint);
+          row.appendChild(text);
+          const controls = document.createElement("div");
+          controls.style.cssText = "display:flex;gap:8px;align-items:center;max-width:420px";
+          const domains = document.createElement("input");
+          domains.value = (script.domains || []).join(", ");
+          domains.placeholder = "example.com, *.trusted.test";
+          domains.style.minWidth = "220px";
+          const button = document.createElement("button");
+          button.className = "link";
+          button.textContent = script.enabled ? "Disable" : "Review & enable";
+          button.addEventListener("click", () => {
+            const values = domains.value.split(",").map(v => v.trim()).filter(Boolean);
+            post({ cmd: "userscriptpolicy", label: script.name, allow: !script.enabled, domains: values });
+          });
+          controls.append(domains, button);
+          row.appendChild(controls);
+          usList.appendChild(row);
+        }
+      }
+    }
     $("dl-dir").textContent = s.downloads_dir;
     $("about").textContent = "v" + s.version + " · WebView2 " + s.runtime;
 

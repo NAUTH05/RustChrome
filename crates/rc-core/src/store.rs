@@ -239,6 +239,15 @@ pub fn save_bookmarks(items: &[Bookmark]) -> std::io::Result<()> {
 pub struct Userscript {
     pub name: String,
     pub code: String,
+    pub domains: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct UserscriptPolicy {
+    pub name: String,
+    pub enabled: bool,
+    pub domains: Vec<String>,
 }
 
 pub fn userscript_dir() -> PathBuf {
@@ -249,37 +258,156 @@ pub fn userscript_dir() -> PathBuf {
 
 /// Paths of every installed userscript, sorted.
 pub fn userscript_files() -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(userscript_dir()) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = rd
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().map(|x| x == "js").unwrap_or(false))
-        .collect();
+    let mut paths = userscript_files_in(&userscript_dir());
+    if cfg!(unix) {
+        for path in userscript_files_in(&data_dir().join("extensions")) {
+            if !paths
+                .iter()
+                .any(|existing| existing.file_stem() == path.file_stem())
+            {
+                paths.push(path);
+            }
+        }
+    }
     paths.sort();
     paths
 }
 
-/// Read every `.js` file in the userscript folder, sorted by name for a stable
-/// injection order.
+fn userscript_files_in(dir: &PathBuf) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|entry| entry.ok())
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().map(|x| x == "js").unwrap_or(false))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn userscript_policies_path() -> PathBuf {
+    data_dir().join("userscripts.json")
+}
+
+pub fn load_userscript_policies() -> Vec<UserscriptPolicy> {
+    std::fs::read_to_string(userscript_policies_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_userscript_policy(name: &str, enabled: bool, domains: &[String]) -> Result<(), String> {
+    if !userscript_files()
+        .iter()
+        .any(|path| path.file_stem().map(|stem| stem == name).unwrap_or(false))
+    {
+        return Err(format!("userscript {name} was not found"));
+    }
+    let normalized: Vec<String> = domains
+        .iter()
+        .filter_map(|domain| normalize_userscript_domain(domain))
+        .collect();
+    if enabled && normalized.is_empty() {
+        return Err("enable a userscript only after specifying at least one domain".into());
+    }
+    let mut policies = load_userscript_policies();
+    policies.retain(|policy| policy.name != name);
+    policies.push(UserscriptPolicy {
+        name: name.to_string(),
+        enabled,
+        domains: normalized,
+    });
+    policies.sort_by(|a, b| a.name.cmp(&b.name));
+    let encoded =
+        serde_json::to_string_pretty(&policies).map_err(|e| format!("encode policy: {e}"))?;
+    write_atomic(&userscript_policies_path(), encoded.as_bytes())
+        .map_err(|e| format!("save policy: {e}"))
+}
+
+pub fn userscript_catalog() -> Vec<UserscriptPolicy> {
+    let policies = load_userscript_policies();
+    userscript_files()
+        .into_iter()
+        .filter_map(|path| {
+            path.file_stem().map(|stem| {
+                let name = stem.to_string_lossy().to_string();
+                policies
+                    .iter()
+                    .find(|policy| policy.name == name)
+                    .cloned()
+                    .unwrap_or(UserscriptPolicy {
+                        name,
+                        enabled: false,
+                        domains: Vec::new(),
+                    })
+            })
+        })
+        .collect()
+}
+
+pub fn normalize_userscript_domain(raw: &str) -> Option<String> {
+    let domain = raw.trim().to_ascii_lowercase();
+    let (prefix, host) = if let Some(host) = domain.strip_prefix("*.") {
+        ("*.", host)
+    } else {
+        ("", domain.as_str())
+    };
+    if host.is_empty()
+        || host.contains("://")
+        || host.contains(['/', ':', '@'])
+        || host
+            .chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')))
+    {
+        return None;
+    }
+    Some(format!("{prefix}{host}"))
+}
+
+pub fn userscript_domain_matches(pattern: &str, host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    if let Some(suffix) = pattern.strip_prefix("*.") {
+        host.ends_with(&format!(".{suffix}"))
+    } else {
+        host == pattern
+    }
+}
+
+pub fn scoped_userscript_code(code: &str, domains: &[String]) -> String {
+    let code = serde_json::to_string(code).unwrap_or_else(|_| "\"\"".into());
+    let domains = serde_json::to_string(domains).unwrap_or_else(|_| "[]".into());
+    format!(
+        r#"(()=>{{
+  const host = (location.hostname || "").toLowerCase();
+  const domains = {domains};
+  const allowed = domains.some((rule) => rule.startsWith("*.")
+    ? host.endsWith("." + rule.slice(2))
+    : host === rule);
+  if (!allowed) return;
+  (0, eval)({code});
+}})();"#
+    )
+}
+
+/// Read enabled `.js` files, sorted by name. Unlisted legacy scripts remain
+/// disabled until the user grants domains explicitly.
 pub fn load_userscripts() -> Vec<Userscript> {
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(userscript_dir()) else {
-        return out;
-    };
-    let mut paths: Vec<PathBuf> = rd
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.extension().map(|x| x == "js").unwrap_or(false))
-        .collect();
-    paths.sort();
-    for p in paths {
+    let policies = load_userscript_policies();
+    for p in userscript_files() {
         if let (Ok(code), Some(name)) = (
             std::fs::read_to_string(&p),
             p.file_stem().map(|s| s.to_string_lossy().to_string()),
         ) {
-            out.push(Userscript { name, code });
+            if let Some(policy) = policies
+                .iter()
+                .find(|policy| policy.name == name && policy.enabled && !policy.domains.is_empty())
+            {
+                out.push(Userscript {
+                    name,
+                    code,
+                    domains: policy.domains.clone(),
+                });
+            }
         }
     }
     out
@@ -448,6 +576,34 @@ mod tests {
         assert_eq!(sanitize_filename("CON.exe"), "_CON.exe");
         assert_eq!(sanitize_filename("   "), "download");
         assert_eq!(sanitize_filename("report.pdf"), "report.pdf");
+    }
+
+    #[test]
+    fn userscript_domains_are_explicit_and_normalized() {
+        assert_eq!(
+            normalize_userscript_domain("*.Example.COM"),
+            Some("*.example.com".into())
+        );
+        assert_eq!(
+            normalize_userscript_domain("127.0.0.1"),
+            Some("127.0.0.1".into())
+        );
+        for invalid in ["", "https://example.com", "*", "example.com/path", "a:b"] {
+            assert!(normalize_userscript_domain(invalid).is_none(), "{invalid}");
+        }
+        assert!(userscript_domain_matches("*.example.com", "a.example.com"));
+        assert!(!userscript_domain_matches("*.example.com", "example.com"));
+        assert!(userscript_domain_matches("example.com", "example.com"));
+    }
+
+    #[test]
+    fn scoped_userscript_checks_host_before_evaluating_code() {
+        let wrapped = scoped_userscript_code(
+            "document.documentElement.dataset.allowed = 'yes'",
+            &["example.com".into()],
+        );
+        assert!(wrapped.find("if (!allowed) return").unwrap() < wrapped.find("(0, eval)").unwrap());
+        assert!(wrapped.contains("document.documentElement"));
     }
 
     #[test]

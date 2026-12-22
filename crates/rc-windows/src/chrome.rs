@@ -67,6 +67,8 @@ pub struct Msg {
     #[serde(default)]
     pub allow: Option<bool>,
     #[serde(default)]
+    pub domains: Option<Vec<String>>,
+    #[serde(default)]
     pub index: Option<usize>,
 }
 

@@ -224,6 +224,7 @@ struct App {
     antifp: Cell<bool>,
     strict: Cell<bool>,
     fp_script: RefCell<Option<webkit2gtk::UserScript>>,
+    extension_scripts: RefCell<Vec<webkit2gtk::UserScript>>,
     dark_sheet: RefCell<Option<UserStyleSheet>>,
     dark: Cell<bool>,
     theme: RefCell<String>,
@@ -856,6 +857,7 @@ impl App {
             force_dark: Cell::new(load_force_dark()),
             antifp: Cell::new(load_antifp()),
             fp_script: RefCell::new(None),
+            extension_scripts: RefCell::new(Vec::new()),
             dark_sheet: RefCell::new(None),
             dark: Cell::new(dark_now),
             theme: RefCell::new(load_theme()),
@@ -1923,20 +1925,36 @@ impl App {
             gtk::DialogFlags::MODAL,
             &[
                 ("Cancel", gtk::ResponseType::Cancel),
-                ("Install", gtk::ResponseType::Ok),
+                ("Install and enable", gtk::ResponseType::Ok),
             ],
         );
         let area = dlg.content_area();
+        let warning = Label::new(Some(
+            "Userscripts can read page data. Enable one only after reviewing its source and domains.",
+        ));
+        warning.set_line_wrap(true);
+        warning.set_halign(gtk::Align::Start);
+        area.pack_start(&warning, false, false, 4);
         let entry = Entry::new();
         entry.set_placeholder_text(Some("https://example.com/script.user.js"));
         entry.set_width_chars(52);
         area.pack_start(&entry, false, false, 0);
+        let domains = Entry::new();
+        domains.set_placeholder_text(Some("Allowed domains: example.com, *.trusted.test"));
+        domains.set_width_chars(52);
+        area.pack_start(&domains, false, false, 0);
         dlg.show_all();
         let a = self.rc();
         dlg.connect_response(move |dlg, resp| {
             if resp == gtk::ResponseType::Ok {
                 let url = entry.text().to_string();
-                if url.starts_with("http") {
+                let requested_domains: Vec<String> = domains
+                    .text()
+                    .split(',')
+                    .map(|domain| domain.trim().to_string())
+                    .filter(|domain| !domain.is_empty())
+                    .collect();
+                if url.starts_with("https://") && !requested_domains.is_empty() {
                     let name = url
                         .rsplit('/')
                         .next()
@@ -1950,20 +1968,43 @@ impl App {
                     } else {
                         format!("{}.js", name)
                     };
-                    let dest = ext_dir().join(&name);
+                    let name = rc_core::store::sanitize_filename(&name);
+                    let dest = rc_core::store::userscript_dir().join(&name);
                     let ok = std::process::Command::new("curl")
-                        .args(["-sSL", "--max-time", "20", "-o"])
+                        .args([
+                            "-sSL",
+                            "--proto",
+                            "=https",
+                            "--proto-redir",
+                            "=https",
+                            "--max-time",
+                            "20",
+                            "-o",
+                        ])
                         .arg(&dest)
                         .arg(&url)
                         .status()
                         .map(|s| s.success())
                         .unwrap_or(false);
                     if ok {
+                        let stem = dest
+                            .file_stem()
+                            .map(|stem| stem.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "script".into());
+                        if let Err(error) =
+                            rc_core::store::save_userscript_policy(&stem, true, &requested_domains)
+                        {
+                            a.info(&error);
+                            dlg.close();
+                            return;
+                        }
                         a.install_extensions();
                         if let Some(t) = a.current_tab() {
                             t.view.reload();
                         }
                     }
+                } else {
+                    a.info("Userscript downloads require HTTPS and at least one allowed domain.");
                 }
             }
             dlg.close();
@@ -2020,19 +2061,16 @@ impl App {
         }
     }
 
-    /// Every .js file in the extensions folder is injected into every page,
-    /// the same idea as a userscript manager (Tampermonkey), which is the only
-    /// extension model WebKitGTK supports.
+    /// Install only explicitly enabled userscripts for their approved domains.
     fn install_extensions(&self) -> Vec<String> {
+        for old in std::mem::take(&mut *self.extension_scripts.borrow_mut()) {
+            self.ucm.remove_script(&old);
+        }
         let mut names = Vec::new();
-        for path in ext_files() {
-            let Ok(code) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let name = path
-                .file_stem()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| "extension".into());
+        let mut installed = Vec::new();
+        for userscript in rc_core::store::load_userscripts() {
+            let code =
+                rc_core::store::scoped_userscript_code(&userscript.code, &userscript.domains);
             let script = webkit2gtk::UserScript::new(
                 &code,
                 UserContentInjectedFrames::AllFrames,
@@ -2041,8 +2079,10 @@ impl App {
                 &[],
             );
             self.ucm.add_script(&script);
-            names.push(name);
+            names.push(userscript.name);
+            installed.push(script);
         }
+        *self.extension_scripts.borrow_mut() = installed;
         names
     }
 
@@ -2680,22 +2720,11 @@ unsafe extern "C" fn on_data_cleared(
 }
 
 fn ext_dir() -> PathBuf {
-    let d = data_dir().join("extensions");
-    let _ = std::fs::create_dir_all(&d);
-    d
+    rc_core::store::userscript_dir()
 }
 
 fn ext_files() -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(ext_dir())
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| p.extension().map(|x| x == "js").unwrap_or(false))
-                .collect()
-        })
-        .unwrap_or_default();
-    v.sort();
-    v
+    rc_core::store::userscript_files()
 }
 
 fn load_bookmarks() -> Vec<Bookmark> {
