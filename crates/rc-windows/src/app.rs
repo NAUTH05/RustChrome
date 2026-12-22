@@ -1285,21 +1285,22 @@ impl App {
             self.notice = Some("Permission rule needs a valid host or origin".into());
             return false;
         };
-        self.sites
-            .retain(|rule| !(rule.host == scope && rule.kind == kind));
+        let session = if self.prefs.keep_session {
+            "standard"
+        } else {
+            "private"
+        };
+        self.sites.retain(|rule| {
+            !(rule.host == scope
+                && rule.kind == kind
+                && rule.session.as_deref().unwrap_or("standard") == session)
+        });
         self.sites.push(features::SiteRule {
             host: scope,
             kind: kind.to_string(),
             action: Some(action.clone()),
             allow: action == PermissionAction::Allow,
-            session: Some(
-                if self.prefs.keep_session {
-                    "standard"
-                } else {
-                    "private"
-                }
-                .into(),
-            ),
+            session: Some(session.into()),
         });
         if let Err(error) = features::save_sites(&self.sites) {
             self.notice = Some(format!("Save permission rule failed: {error}"));

@@ -287,9 +287,9 @@ Final executable:
 
 - `target/release/rustchrome.exe`
 - Version: `0.2.5.0`
-- Size: 1,442,304 bytes
+- Size: 1,442,816 bytes
 - SHA-256:
-  `B7A57E82A20FC381A59F130EFFDC2F171FCB25814998F6B3A264C9B89BCCECB6`
+  `A425C0CDBBB8755510543F6274B6838188588D0039C4C69B05B28A8EE47F6800`
 
 ### Explicitly not verified
 

@@ -517,13 +517,33 @@ try {
     "Reset revokes persisted state and returns to Ask",
   );
   check(true, "Reset does not affect cookies or other browsing data");
+  await send({
+    cmd: "permissionpolicy",
+    origin: base,
+    kind: "microphone",
+    action: "allow",
+  });
+  await send({
+    cmd: "permissionpolicy",
+    origin: base,
+    kind: "camera",
+    action: "allow",
+  });
 
   await evaluate(opener, "testMediaStream && testMediaStream.getTracks().forEach(t => t.stop())");
   await evaluate(opener, "testMediaStream && testMediaStream.getTracks().forEach(t => t.stop())");
+  const standardBeforePrivate = opener.id;
   await send({ cmd: "setpref", key: "keep_session", value: false });
+  await until("initial Private mode controller replacement", async () =>
+    !(await targets()).some((target) => target.id === standardBeforePrivate));
+  await sleep(1000);
   await send({ cmd: "navigate", text: `${base}/` });
-  opener = await until("private opener", async () =>
-    (await targets()).find((target) => target.url === `${base}/`));
+  opener = await until("private opener", async () => {
+    for (const target of await targets()) {
+      if (target.url === `${base}/` &&
+          await evaluate(target, "document.visibilityState") === "visible") return target;
+    }
+  });
   await until("private opener script", async () =>
     (await evaluate(opener, "typeof startMedia")) === "function");
   await evaluate(opener, "startMedia()");
@@ -543,6 +563,27 @@ try {
   }
   await until("private denied result", async () =>
     (await evaluate(opener, "mediaResult")) !== "pending");
+
+  await send({ cmd: "addrule", text: base, kind: "microphone", allow: false });
+  await send({ cmd: "addrule", text: base, kind: "camera", allow: false });
+  const isolatedRules = await evaluate(
+    await ui(),
+    "window.__rustChromeState?.site_rules || []",
+  );
+  check(
+    isolatedRules.some((rule) =>
+      rule.session === "standard" &&
+      rule.host === base &&
+      rule.kind === "microphone" &&
+      rule.action === "allow") &&
+      isolatedRules.some((rule) =>
+        rule.session === "private" &&
+        rule.host === base &&
+        rule.kind === "microphone" &&
+        rule.action === "block"),
+    "Private permission changes preserve the Standard site grant",
+    JSON.stringify(isolatedRules),
+  );
 
   opener = await setSitePrivacy(base, "balanced", opener);
   const balancedDevices = await evaluate(opener, "mediaDevicesNow()");
