@@ -128,12 +128,6 @@ pub fn create_controller(
         options
             .SetIsInPrivateModeEnabled(in_private)
             .map_err(|e| format!("in-private mode: {e}"))?;
-        if !in_private {
-            options
-                .SetProfileName(&HSTRING::from("RustChrome-Standard"))
-                .map_err(|e| format!("standard profile: {e}"))?;
-        }
-
         let handler =
             CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |hr, ctrl| {
                 let res = match (hr, ctrl) {

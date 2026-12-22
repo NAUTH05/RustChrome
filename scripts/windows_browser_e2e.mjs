@@ -494,6 +494,23 @@ try {
     return (await evaluate(replacement, "document.visibilityState")) === "visible" && replacement;
   }, 20000);
   check(recovered.id !== crashId, "renderer crash recreates the failed controller once");
+  const recoveredId = recovered.id;
+  await command(recovered, "Page.crash").catch(() => {});
+  const recoveredAgain = await until("second independent renderer recovery", async () => {
+    const replacement = (await targets()).find(
+      (target) =>
+        target.id !== uiPage.id &&
+        target.id !== crashId &&
+        target.id !== recoveredId &&
+        target.url === crashUrl,
+    );
+    if (!replacement) return false;
+    return (await evaluate(replacement, "document.visibilityState")) === "visible" && replacement;
+  }, 20000);
+  check(
+    recoveredAgain.id !== recoveredId,
+    "a later independent renderer crash recovers again",
+  );
 
   const diagnosticLines = readFileSync(diagnosticsPath, "utf8").trim().split("\n");
   const diagnosticRecords = diagnosticLines.map((line) => JSON.parse(line));

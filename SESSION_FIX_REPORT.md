@@ -163,7 +163,7 @@ Windows release:
 - Version: `0.2.5.0`
 - Size: 1,278,464 bytes
 - Final release SHA-256:
-  `2057BA65E9D67F71A85A664DD511064B1580991F25844E07DF07FD975B0E8930`
+  `735E906C7585663D87F48674941359712423590A372F4868E7564B915E78EEB0`
 
 ## Commits
 
@@ -175,6 +175,14 @@ Windows release:
 6. `6527c1e` — userscript consent, domain scope and HTTPS-only Linux install.
 7. `f6d3efd` — coalesced state/session writes, lazy restore, metadata and CI.
 8. Plan commit: `e58e6db`.
+9. Follow-up review fixes: keep Linux runtime WebContext mode frozen until
+   restart, preserve the old default Windows Standard profile, and allow one
+   recovery per completed navigation generation.
+
+An isolated upgrade probe wrote cookies, localStorage and IndexedDB with the
+base-commit `3e41afa` executable, terminated that process without its clean-up
+path, then opened the same `%LOCALAPPDATA%` with the final executable. All three
+stores survived (`true,true,true`).
 
 ## Remaining risks / explicitly unverified
 
@@ -189,3 +197,5 @@ Windows release:
   not reproduced. The verified callback/history defects are fixed and covered,
   but a remote-site-specific incident should be considered unverified until
   captured with sanitized diagnostics.
+- Linux session-mode changes intentionally take effect on the next launch;
+  the active WebKit context is never changed underneath live tabs.

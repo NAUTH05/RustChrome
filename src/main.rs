@@ -218,6 +218,7 @@ struct App {
     icon_btns: Vec<Button>,
     ucm: UserContentManager,
     ctx: WebContext,
+    keep_session: Cell<bool>,
     seed: Cell<SessionSeed>,
     ui_zoom: Cell<f64>,
     force_dark: Cell<bool>,
@@ -851,6 +852,7 @@ impl App {
             icon_btns,
             ucm,
             ctx,
+            keep_session: Cell::new(keep_session),
             seed: Cell::new(SessionSeed::new()),
             strict: Cell::new(load_strict()),
             ui_zoom: Cell::new(0.0),
@@ -1040,7 +1042,7 @@ impl App {
         {
             let a = self.rc();
             self.window.connect_delete_event(move |w, _| {
-                if rc_core::store::Prefs::load().clears_data_on_exit() {
+                if !a.keep_session.get() {
                     w.hide();
                     let ctx = a.ctx.clone();
                     clear_session_data(ctx, || {
@@ -1080,7 +1082,7 @@ impl App {
                         a.with_current(|v| v.reload())
                     }
                     (true, _, "q") => {
-                        if rc_core::store::Prefs::load().keep_session {
+                        if a.keep_session.get() {
                             mark_session_clean();
                         }
                         std::process::exit(0);
@@ -1701,7 +1703,7 @@ impl App {
     /// Mirror the open tabs into the shared session file so a crash can be
     /// recovered and a clean exit can clear it.
     fn persist_session(&self) {
-        if !rc_core::store::Prefs::load().keep_session {
+        if !self.keep_session.get() {
             return;
         }
         let urls: Vec<String> = self
@@ -2577,9 +2579,13 @@ impl App {
         } else {
             "Clear data on exit: off"
         });
-        mi_autoclear.connect_activate(|_| {
+        let a = self.rc();
+        mi_autoclear.connect_activate(move |_| {
             let now = !get_pref("autoclear").unwrap_or(true);
             set_pref("autoclear", now);
+            a.info(
+                "Session mode changed for the next launch. The current WebContext stays unchanged.",
+            );
         });
         let mi_fp = add(if self.antifp.get() {
             "Anti-fingerprinting: on"

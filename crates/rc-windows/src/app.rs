@@ -1046,6 +1046,9 @@ impl App {
         }
         self.tabs[idx].navigation_id = None;
         self.tabs[idx].loading = false;
+        if ok {
+            self.tabs[idx].recovery_attempted = false;
+        }
         diagnostics::event("navigation_completed", Some(id), Some(status), None);
 
         // WebView2 cancels the initial about:blank navigation when a controller
