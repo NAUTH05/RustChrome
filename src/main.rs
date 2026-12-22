@@ -302,18 +302,7 @@ fn html_escape(s: &str) -> String {
 }
 
 fn safe_bookmark_href(url: &str) -> Option<&str> {
-    let (scheme, remainder) = url.split_once(':')?;
-    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
-        || !remainder.starts_with("//")
-    {
-        return None;
-    }
-
-    let authority = remainder[2..]
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
-    (!authority.is_empty()).then_some(url)
+    rc_core::features::safe_bookmark_url(url)
 }
 
 fn render_bookmarks_html(bookmarks: &[Bookmark]) -> String {

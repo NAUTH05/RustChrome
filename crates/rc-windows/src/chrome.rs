@@ -6,6 +6,31 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::{Interface, HSTRING};
 
 pub const HTML: &str = include_str!("../assets/chrome.html");
+pub const VIRTUAL_URL: &str = "https://rustchrome.internal/chrome.html";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    VirtualHost,
+    InlineFallback,
+}
+
+impl Origin {
+    pub fn allows_message_source(self, source: &str) -> bool {
+        match self {
+            Self::VirtualHost => source == VIRTUAL_URL,
+            Self::InlineFallback => source.is_empty() || source == "about:blank",
+        }
+    }
+
+    pub fn allows_navigation(self, uri: &str, bootstrapped: bool) -> bool {
+        match self {
+            Self::VirtualHost => {
+                uri == VIRTUAL_URL || (!bootstrapped && (uri.is_empty() || uri == "about:blank"))
+            }
+            Self::InlineFallback => uri.is_empty() || uri == "about:blank",
+        }
+    }
+}
 
 pub struct Chrome {
     pub controller: ICoreWebView2Controller,
@@ -14,8 +39,9 @@ pub struct Chrome {
     pub height_css: f64,
 }
 
-/// Message sent from the UI to Rust. Unknown fields are ignored.
+/// Message sent from the UI to Rust. Unknown fields reject the whole message.
 #[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct Msg {
     pub cmd: String,
     #[serde(default)]
@@ -63,7 +89,7 @@ impl Msg {
 /// Before writing the file we inject every registered theme's palette block so
 /// `chrome.html` can flip themes from the persisted id (`data-theme`) without
 /// restarting and without carrying a second copy of the colours.
-pub fn load(webview: &ICoreWebView2) {
+pub fn prepare(webview: &ICoreWebView2) -> Origin {
     let dir = rc_core::data_dir().join("ui");
     let html = themed_chrome_html();
     let written = std::fs::create_dir_all(&dir).is_ok()
@@ -80,17 +106,24 @@ pub fn load(webview: &ICoreWebView2) {
                     )
                     .is_ok();
                 if ok {
-                    let _ =
-                        webview.Navigate(&HSTRING::from("https://rustchrome.internal/chrome.html"));
-                    return;
+                    return Origin::VirtualHost;
                 }
             }
         }
     }
+    Origin::InlineFallback
+}
 
+pub fn load(webview: &ICoreWebView2, origin: Origin) {
     unsafe {
-        // Fall back to the raw (light) chrome if the themed write failed.
-        let _ = webview.NavigateToString(&HSTRING::from(HTML));
+        match origin {
+            Origin::VirtualHost => {
+                let _ = webview.Navigate(&HSTRING::from(VIRTUAL_URL));
+            }
+            Origin::InlineFallback => {
+                let _ = webview.NavigateToString(&HSTRING::from(HTML));
+            }
+        }
     }
 }
 
@@ -102,6 +135,7 @@ fn themed_chrome_html() -> String {
     for theme in rc_core::themes::THEMES {
         blocks.push_str(&theme.palette.windows_chrome_block(theme.id));
     }
+
     // Anchor onto the template's own style closing tag. Avoid writing the
     // literal tag in this source comment block (it confuses naive HTML
     // extractors and was reported as issue #13).
@@ -112,5 +146,26 @@ fn themed_chrome_html() -> String {
 pub fn post(webview: &ICoreWebView2, json: &str) {
     unsafe {
         let _ = webview.PostWebMessageAsJson(&HSTRING::from(json));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Origin, VIRTUAL_URL};
+
+    #[test]
+    fn privileged_origin_accepts_only_expected_sources() {
+        assert!(Origin::VirtualHost.allows_message_source(VIRTUAL_URL));
+        assert!(!Origin::VirtualHost.allows_message_source("https://example.com/"));
+        assert!(Origin::InlineFallback.allows_message_source("about:blank"));
+        assert!(!Origin::InlineFallback.allows_message_source("file:///tmp/chrome.html"));
+    }
+
+    #[test]
+    fn privileged_navigation_is_locked_after_bootstrap() {
+        assert!(Origin::VirtualHost.allows_navigation("about:blank", false));
+        assert!(!Origin::VirtualHost.allows_navigation("about:blank", true));
+        assert!(Origin::VirtualHost.allows_navigation(VIRTUAL_URL, true));
+        assert!(!Origin::InlineFallback.allows_navigation("https://example.com/", true));
     }
 }

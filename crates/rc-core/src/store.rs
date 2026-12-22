@@ -223,6 +223,9 @@ pub fn load_bookmarks() -> Vec<Bookmark> {
         .ok()
         .and_then(|s| serde_json::from_str::<Vec<Bookmark>>(&s).ok())
         .unwrap_or_default()
+        .into_iter()
+        .filter(|bookmark| crate::features::safe_bookmark_url(&bookmark.url).is_some())
+        .collect()
 }
 
 pub fn save_bookmarks(items: &[Bookmark]) -> std::io::Result<()> {

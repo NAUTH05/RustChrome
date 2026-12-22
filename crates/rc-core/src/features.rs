@@ -14,6 +14,28 @@ use crate::store::Bookmark;
 
 // ---------------------------------------------------------------- bookmarks
 
+/// Return an absolute HTTP(S) URL with a nonempty authority suitable for a
+/// bookmark. Other schemes and credential-bearing authorities are rejected.
+pub fn safe_bookmark_url(url: &str) -> Option<&str> {
+    if url.chars().any(char::is_control) {
+        return None;
+    }
+    let (scheme, remainder) = url.split_once(':')?;
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+        return None;
+    }
+    let authority_and_path = remainder.strip_prefix("//")?;
+    let authority = authority_and_path
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(url)
+}
+
 fn html_unescape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -68,7 +90,7 @@ pub fn parse_netscape_html(html: &str) -> Vec<Bookmark> {
         let tags = attr_value(attrs, "TAGS").unwrap_or_default();
         let title = html_unescape(body[..close].trim());
         if let Some(url) = href {
-            if !url.is_empty() && !url.starts_with("javascript:") && !url.starts_with("place:") {
+            if safe_bookmark_url(&url).is_some() {
                 // A single tag like "unsorted" marks the Firefox "Unsorted
                 // Bookmarks" placeholder rather than a real folder.
                 if !tags.eq_ignore_ascii_case("unsorted") {
@@ -118,7 +140,7 @@ fn walk_chrome_node(node: &Value, out: &mut Vec<Bookmark>, depth: usize) {
         return;
     }
     if let Some(url) = node.get("url").and_then(|u| u.as_str()) {
-        if !url.is_empty() && !url.starts_with("javascript:") {
+        if safe_bookmark_url(url).is_some() {
             let title = node
                 .get("name")
                 .and_then(|n| n.as_str())
@@ -190,7 +212,7 @@ pub fn merge_bookmarks(existing: &mut Vec<Bookmark>, incoming: Vec<Bookmark>) ->
     let mut added = 0;
     let mut skipped = 0;
     for b in incoming {
-        if existing.iter().any(|e| e.url == b.url) {
+        if safe_bookmark_url(&b.url).is_none() || existing.iter().any(|e| e.url == b.url) {
             skipped += 1;
         } else {
             existing.push(b);
@@ -208,6 +230,9 @@ pub fn export_netscape(items: &[Bookmark]) -> String {
          <TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n",
     );
     for b in items {
+        if safe_bookmark_url(&b.url).is_none() {
+            continue;
+        }
         s.push_str(&format!(
             "    <DT><A HREF=\"{}\">{}</A>\n",
             escape_attr(&b.url),
@@ -452,6 +477,37 @@ mod tests {
     }
 
     #[test]
+    fn bookmarks_reject_non_http_and_credential_bearing_urls() {
+        for bad in [
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "file:///tmp/x",
+            "https://",
+            "https://user:secret@example.com/",
+        ] {
+            assert!(safe_bookmark_url(bad).is_none(), "{bad}");
+        }
+        assert_eq!(
+            safe_bookmark_url("HTTPS://Example.COM/path"),
+            Some("HTTPS://Example.COM/path")
+        );
+    }
+
+    #[test]
+    fn bookmark_parsers_apply_the_same_url_policy() {
+        let html = r#"<A HREF="DATA:text/html,x">bad</A><A HREF="HTTPS://example.test/">good</A>"#;
+        let from_html = parse_netscape_html(html);
+        assert_eq!(from_html.len(), 1);
+        assert_eq!(from_html[0].url, "HTTPS://example.test/");
+
+        let json = r#"{"roots":{"other":{"children":[{"url":"javascript:alert(1)"},{"url":"https://good.test/"}]}}}"#;
+        let from_json = parse_chrome_json(json);
+        assert_eq!(from_json.len(), 1);
+        assert_eq!(from_json[0].url, "https://good.test/");
+    }
+
+    #[test]
     fn parses_firefox_export() {
         let items = parse_netscape_html(FIREFOX_HTML);
         assert_eq!(items.len(), 1);
@@ -489,6 +545,26 @@ mod tests {
         let (added, skipped) = merge_bookmarks(&mut existing, incoming);
         assert_eq!((added, skipped), (1, 1));
         assert_eq!(existing.len(), 2);
+    }
+
+    #[test]
+    fn merge_rejects_unsafe_imported_urls() {
+        let mut existing = Vec::new();
+        let (added, skipped) = merge_bookmarks(
+            &mut existing,
+            vec![
+                Bookmark {
+                    title: "bad".into(),
+                    url: "data:text/html,x".into(),
+                },
+                Bookmark {
+                    title: "good".into(),
+                    url: "https://safe.test/".into(),
+                },
+            ],
+        );
+        assert_eq!((added, skipped), (1, 1));
+        assert_eq!(existing[0].url, "https://safe.test/");
     }
 
     #[test]

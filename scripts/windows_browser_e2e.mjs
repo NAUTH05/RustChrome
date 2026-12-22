@@ -369,6 +369,18 @@ try {
   check(visibleCount === 1, "rapid create/close leaves exactly one visible content controller", `visible=${visibleCount}`);
 
   const uiPage = await ui();
+  await evaluate(uiPage, `location.href = ${JSON.stringify(`${base}/untrusted-ui`)}`);
+  await sleep(250);
+  const trustedUi = await until("privileged UI remains local after rejected navigation", async () => {
+    const target = await uiTarget();
+    return target?.id === uiPage.id && target;
+  });
+  check(
+    trustedUi.url === "https://rustchrome.internal/chrome.html",
+    "privileged chrome rejects external navigation",
+    trustedUi.url,
+  );
+
   const visibleTarget = await until("visible controller before crash", async () => {
     for (const target of (await targets()).filter((entry) => entry.id !== uiPage.id)) {
       if (await evaluate(target, "document.visibilityState === 'visible'")) return target;
@@ -376,6 +388,18 @@ try {
   });
   const crashId = visibleTarget.id;
   const crashUrl = visibleTarget.url;
+  await evaluate(
+    visibleTarget,
+    `(() => {
+      try { window.chrome?.webview?.postMessage({cmd: "quit"}); } catch {}
+      return true;
+    })()`,
+  );
+  await sleep(200);
+  check(
+    !!(await uiTarget()),
+    "ordinary page content cannot dispatch privileged commands",
+  );
   await command(visibleTarget, "Page.crash").catch(() => {});
   const recovered = await until("renderer controller recovery", async () => {
     const replacement = (await targets()).find(

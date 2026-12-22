@@ -136,11 +136,15 @@ document.querySelector("[data-action=retry]").onclick = () => location.replace({
 pub fn bookmarks_html(items: &[Bookmark]) -> String {
     let mut rows = String::new();
     for b in items {
-        rows.push_str(&format!(
-            "<tr><td><a href=\"{url}\">{title}</a></td><td class=u>{url}</td></tr>",
-            url = esc(&b.url),
-            title = esc(&b.title),
-        ));
+        let url = esc(&b.url);
+        let title = esc(&b.title);
+        if rc_core::features::safe_bookmark_url(&b.url).is_some() {
+            rows.push_str(&format!(
+                "<tr><td><a href=\"{url}\">{title}</a></td><td class=u>{url}</td></tr>"
+            ));
+        } else {
+            rows.push_str(&format!("<tr><td>{title}</td><td class=u>{url}</td></tr>"));
+        }
     }
     if items.is_empty() {
         rows.push_str(

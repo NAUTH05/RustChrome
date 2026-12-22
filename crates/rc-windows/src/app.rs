@@ -7,6 +7,8 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rc_core::dashboard::{Dashboard, Row};
@@ -284,12 +286,27 @@ impl App {
                 return;
             }
         };
+        let chrome_origin = chrome::prepare(&created.webview);
         privacy::configure(&created.webview, &self.prefs, true);
 
         unsafe {
             let mut token = 0i64;
+            let bootstrapped = Arc::new(AtomicBool::new(false));
+            let message_bootstrapped = bootstrapped.clone();
             let h = WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
                 if let Some(args) = args {
+                    let mut p = PWSTR::null();
+                    let source = if args.Source(&mut p).is_ok() {
+                        webview::take(p)
+                    } else {
+                        String::new()
+                    };
+                    if !message_bootstrapped.load(Ordering::Acquire)
+                        || !chrome_origin.allows_message_source(&source)
+                    {
+                        diagnostics::event("ui_message_rejected", None, None, None);
+                        return Ok(());
+                    }
                     let mut p = PWSTR::null();
                     if args.WebMessageAsJson(&mut p).is_ok() {
                         let raw = webview::take(p);
@@ -303,7 +320,8 @@ impl App {
             // The UI must never navigate anywhere — but NavigateToString (our
             // own bootstrap page) reports an empty URI and must be allowed.
             let mut token = 0i64;
-            let h = NavigationStartingEventHandler::create(Box::new(|_s, args| {
+            let nav_bootstrapped = bootstrapped.clone();
+            let h = NavigationStartingEventHandler::create(Box::new(move |_s, args| {
                 if let Some(args) = args {
                     let mut p = PWSTR::null();
                     let uri = if args.Uri(&mut p).is_ok() {
@@ -311,22 +329,14 @@ impl App {
                     } else {
                         String::new()
                     };
-                    // Log what the UI actually tries to load; the browser's own
-                    // chrome is the only thing this webview may show.
-                    if let Ok(p) = std::env::var("RUSTCHROME_SMOKE_OUT") {
-                        use std::io::Write;
-                        if let Ok(mut f) = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(format!("{p}.log"))
-                        {
-                            let _ = writeln!(f, "ui nav: \"{}\"", uri);
-                        }
+                    let loaded = nav_bootstrapped.load(Ordering::Acquire);
+                    let allowed = chrome_origin.allows_navigation(&uri, loaded);
+                    if !allowed {
+                        let _ = args.SetCancel(true);
+                        diagnostics::event("ui_navigation_blocked", None, None, None);
+                    } else if chrome_origin.allows_message_source(&uri) {
+                        nav_bootstrapped.store(true, Ordering::Release);
                     }
-                    // Never cancel the bootstrap load. Cancelling it produced a
-                    // window with a page and no tabs, no toolbar and no address
-                    // bar, while every WebView2 call returned success.
-                    let _ = &uri;
                 }
                 Ok(())
             }));
@@ -356,7 +366,7 @@ impl App {
                 88.0
             },
         });
-        chrome::load(&created.webview);
+        chrome::load(&created.webview, chrome_origin);
         window::apply_frame_theme(self.hwnd, self.prefs.is_dark());
         self.relayout();
         self.push_state();
@@ -1321,7 +1331,7 @@ impl App {
             return;
         };
         let url = t.url.clone();
-        if url.is_empty() || t.is_new_tab {
+        if url.is_empty() || t.is_new_tab || features::safe_bookmark_url(&url).is_none() {
             return;
         }
         let title = if t.title.is_empty() {
