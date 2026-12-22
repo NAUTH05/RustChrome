@@ -4,7 +4,7 @@
 //! `thread_local` Rc, because every WebView2 callback runs on that thread
 //! anyway. Handlers capture a tab id, never `self`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,6 +74,7 @@ struct Tab {
     id: u64,
     controller: Option<ICoreWebView2Controller>,
     webview: Option<ICoreWebView2>,
+    controller_requested: bool,
     title: String,
     url: String,
     zoom: f64,
@@ -132,6 +133,8 @@ pub struct App {
     pub compat: Option<String>,
     pub compat_queue: Vec<String>,
     pub compat_results: Vec<Value>,
+    state_flush_pending: Cell<bool>,
+    session_flush_pending: Cell<bool>,
 }
 
 impl App {
@@ -189,6 +192,8 @@ impl App {
                 Vec::new()
             },
             compat_results: Vec::new(),
+            state_flush_pending: Cell::new(false),
+            session_flush_pending: Cell::new(false),
         }
     }
 
@@ -378,10 +383,12 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         let url = url.unwrap_or_default();
+        let create_now = activate;
         self.tabs.push(Tab {
             id,
             controller: None,
             webview: None,
+            controller_requested: false,
             title: String::new(),
             url: url.clone(),
             zoom: self.prefs.zoom,
@@ -390,21 +397,29 @@ impl App {
             recovery_attempted: false,
             wants: Some(url),
             navigation_id: None,
-            loading: true,
+            loading: create_now,
             is_new_tab: false,
         });
-        if activate || self.tabs.len() == 1 {
+        if create_now {
             self.active_id = Some(id);
             self.sync_controller_visibility();
             window::invalidate(self.hwnd);
+            self.start_controller(id);
         }
 
-        self.start_controller(id);
         self.relayout();
         self.push_state();
     }
 
     fn start_controller(&mut self, id: u64) {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        if self.tabs[index].controller.is_some() || self.tabs[index].controller_requested {
+            return;
+        }
+        self.tabs[index].controller_requested = true;
+        self.tabs[index].loading = true;
         let env = self.env.clone();
         let hwnd = self.hwnd;
         let in_private = !self.prefs.keep_session;
@@ -431,6 +446,7 @@ impl App {
         match res {
             Err(e) => {
                 self.trace(&format!("tab {id} failed: {e}"));
+                self.tabs[idx].controller_requested = false;
                 diagnostics::event("controller_failed", Some(id), None, None);
                 self.tabs[idx].loading = false;
                 self.tabs[idx].title = "Tab failed".to_string();
@@ -987,6 +1003,7 @@ impl App {
                 t.is_new_tab = false;
             }
         }
+        self.persist_session();
         self.push_state();
     }
 
@@ -997,7 +1014,6 @@ impl App {
                 t.is_new_tab = false;
             }
         }
-        self.persist_session();
         self.push_state();
     }
 
@@ -1169,6 +1185,7 @@ impl App {
             }
         }
         self.tabs[index].webview = None;
+        self.tabs[index].controller_requested = false;
         self.tabs[index].scripts.clear();
         self.tabs[index].script_generation = self.tabs[index].script_generation.wrapping_add(1);
         self.tabs[index].navigation_id = None;
@@ -1187,6 +1204,9 @@ impl App {
         };
         self.active_id = Some(id);
         self.sync_controller_visibility();
+        if self.tabs[idx].controller.is_none() {
+            self.start_controller(id);
+        }
         if let Some(z) = self.tabs.get(idx).map(|t| t.zoom) {
             if let Some(c) = self.tabs[idx].controller.clone() {
                 unsafe {
@@ -1466,7 +1486,7 @@ impl App {
 
     fn apply_pref_side_effects(&mut self, key: &str) {
         match key {
-            "theme" | "force_dark" | "antifp" => {
+            "theme" | "force_dark" | "antifp" | "strict" => {
                 if key == "theme" {
                     window::apply_frame_theme(self.hwnd, self.prefs.is_dark());
                 }
@@ -1656,13 +1676,36 @@ impl App {
         self.session.tabs = urls;
         self.session.active = self.active_index();
         self.session.dirty = true;
-        let _ = self.session.save();
+        if !self.session_flush_pending.replace(true) {
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_FLUSH_SESSION, WPARAM(0), LPARAM(0));
+            }
+        }
     }
 
     pub fn push_state(&self) {
-        let Some(ch) = &self.chrome else { return };
+        if self.chrome.is_none() || self.state_flush_pending.replace(true) {
+            return;
+        }
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd), WM_FLUSH_STATE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    fn flush_state(&self) {
+        self.state_flush_pending.set(false);
+        let Some(ch) = &self.chrome else {
+            return;
+        };
         let json = self.snapshot().to_string();
         chrome::post(&ch.webview, &json);
+    }
+
+    fn flush_session(&self) {
+        self.session_flush_pending.set(false);
+        if self.prefs.keep_session {
+            let _ = self.session.save();
+        }
     }
 
     fn snapshot(&self) -> Value {
@@ -1792,6 +1835,7 @@ impl App {
                 "force_dark": self.prefs.force_dark,
                 "antifp": self.prefs.antifp,
                 "strict": self.prefs.strict,
+                "restore_session": self.prefs.restore_session,
                 "keep_session": self.prefs.keep_session,
                 "show_bookmarks": self.prefs.show_bookmarks,
                 "engine": self.prefs.engine,
@@ -2605,6 +2649,8 @@ fn clear_profiles(profiles: &[ICoreWebView2Profile], timeout: Duration) {
 
 const WM_NEW_IDENTITY: u32 = WM_APP + 1;
 const WM_RECOVER_TAB: u32 = WM_APP + 2;
+const WM_FLUSH_STATE: u32 = WM_APP + 3;
+const WM_FLUSH_SESSION: u32 = WM_APP + 4;
 
 /// Wipe every profile, close every tab and start fresh.
 fn run_new_identity() {
@@ -2652,6 +2698,14 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         }
         WM_RECOVER_TAB => {
             with_app(|a| a.recover_tab(wp.0 as u64));
+            LRESULT(0)
+        }
+        WM_FLUSH_STATE => {
+            with_app(|a| a.flush_state());
+            LRESULT(0)
+        }
+        WM_FLUSH_SESSION => {
+            with_app(|a| a.flush_session());
             LRESULT(0)
         }
         WM_CLOSE => {

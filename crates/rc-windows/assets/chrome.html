@@ -462,6 +462,11 @@
     $("clearlabel").textContent = "Clear data on exit: " + (s.prefs.keep_session ? "off" : "on");
     $("fplabel").textContent = "Anti-fingerprinting: " + (s.prefs.antifp ? "on" : "off");
     $("fdlabels").textContent = "Force dark pages: " + (s.prefs.force_dark ? "on" : "off");
+    for (const toggle of document.querySelectorAll("[data-pref]")) {
+      const on = !!s.prefs[toggle.dataset.pref];
+      toggle.classList.toggle("on", on);
+      toggle.setAttribute("aria-pressed", String(on));
+    }
     const themeCur = (s.themes || []).find(([id]) => id === s.prefs.theme);
     $("themelabel").textContent = "Theme: " + (themeCur ? themeCur[1] : s.prefs.theme);
     $("progress").classList.toggle("on", !!s.loading);
@@ -817,6 +822,12 @@
   }
 
   $("engine").addEventListener("change", (e) => post({ cmd: "setpref", key: "engine", value: e.target.value }));
+  for (const toggle of document.querySelectorAll("[data-pref]")) {
+    toggle.addEventListener("click", () => {
+      const key = toggle.dataset.pref;
+      post({ cmd: "setpref", key, value: !state.prefs[key] });
+    });
+  }
 
   function openTabSearch() {
     tsSel = 0;

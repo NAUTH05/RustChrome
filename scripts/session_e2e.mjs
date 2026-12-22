@@ -263,6 +263,46 @@ try {
   await launch(true);
   await expectData(KEPT, "Private: New identity preserves Standard data");
   await close();
+
+  writeFileSync(
+    join(dataDir, "session.json"),
+    JSON.stringify({
+      version: 1,
+      dirty: true,
+      tabs: [
+        `${site}?restore=0`,
+        `${site}?restore=1`,
+        `${site}?restore=2`,
+      ],
+      closed: [],
+      active: 1,
+    }),
+  );
+  await launch(true);
+  const restored = await until("crash tabs restored lazily", async () => {
+    const ui = await uiTarget();
+    const tabs = await evaluate(
+      ui,
+      `[...document.querySelectorAll("#tabs .tab")].map(t => ({
+        id: Number(t.dataset.id),
+        active: t.classList.contains("active")
+      }))`,
+    );
+    const pages = await targets();
+    return tabs.length === 3 && tabs.findIndex((tab) => tab.active) === 1 &&
+      pages.length === 2
+      ? { ui, tabs }
+      : false;
+  });
+  const activeAddress = await evaluate(
+    restored.ui,
+    `document.getElementById("omnibox").value`,
+  );
+  const lazyRestoreOk =
+    activeAddress.includes("restore=1") && restored.tabs[1].active;
+  if (!lazyRestoreOk) failed++;
+  console.log(`${lazyRestoreOk ? "ok  " : "FAIL"} Crash restore creates only the saved active controller`);
+  await close();
 } catch (e) {
   failed++;
   console.error(`FAIL ${e.message}`);

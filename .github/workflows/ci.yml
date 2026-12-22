@@ -110,6 +110,11 @@ jobs:
         continue-on-error: true
         run: cargo clippy -p rc-core -p rustchrome-win --all-targets
 
+      - name: Dependency audit
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
+
       - name: Release build
         run: cargo build --release -p rustchrome-win
 
@@ -144,6 +149,13 @@ jobs:
 
       - name: Session persistence and shutdown regression test
         run: node scripts/session_e2e.mjs target\release\rustchrome.exe
+
+      - name: Browser navigation, tab, lifecycle and security regression test
+        run: node scripts/windows_browser_e2e.mjs target\release\rustchrome.exe
+
+      - name: Performance sample
+        shell: powershell
+        run: .\scripts\measure.ps1 -Exe .\target\release\rustchrome.exe -Out performance-windows.txt -Runs 3
 
       - name: Privacy probe (two fresh sessions)
         shell: powershell
@@ -184,6 +196,8 @@ jobs:
         run: |
           Get-Item target\release\rustchrome.exe | Select-Object Name, Length, @{n='Version';e={$_.VersionInfo.FileVersion}}
           (Get-Item target\release\rustchrome.exe).VersionInfo | Format-List ProductName,FileDescription,FileVersion,LegalCopyright
+          $version = (Get-Item target\release\rustchrome.exe).VersionInfo.FileVersion
+          if ($version -ne "0.2.5.0") { throw "unexpected executable version: $version" }
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -194,6 +208,7 @@ jobs:
             rustchrome-*-x86_64-windows.zip.sha256
             smoke.txt
             smoke.txt.log
+            performance-windows.txt
 
       - name: Lock file produced by this build
         uses: actions/upload-artifact@v4

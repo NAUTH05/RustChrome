@@ -1,87 +1,113 @@
 param(
   [Parameter(Mandatory = $true)][string]$Exe,
-  [Parameter(Mandatory = $true)][string]$Out
+  [Parameter(Mandatory = $true)][string]$Out,
+  [int]$Runs = 5
 )
 
-# Launch RustChrome, let it settle, then sample memory and idle CPU over a
-# 5 second window. Writes the numbers it measured, nothing else.
+$exePath = (Resolve-Path $Exe).Path
+$results = @()
+$oldLocal = $env:LOCALAPPDATA
+$oldLog = $env:RUSTCHROME_STARTUP_LOG
 
-$startupLog = [System.IO.Path]::GetTempFileName()
-$env:RUSTCHROME_STARTUP_LOG = $startupLog
-$env:RUSTCHROME_COMPAT = $null
-
-$p = Start-Process -FilePath $Exe -PassThru
-Start-Sleep -Seconds 5
-
-try {
-    $proc = Get-Process -Id $p.Id -ErrorAction Stop
-} catch {
-    "target process found: no" | Set-Content -Path $Out
-    exit 1
-}
-
-# Sum over the whole tree: WebView2 runs the renderer, GPU and utility
-# processes as children, so the browser process alone is not the footprint.
-function Get-Tree([int]$Root) {
+function Get-TreeIds([int]$RootId) {
     $all = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId
-    $ids = @($Root)
-    $frontier = @($Root)
+    $ids = @($RootId)
+    $frontier = @($RootId)
     while ($frontier.Count -gt 0) {
         $next = @()
-        foreach ($p in $frontier) {
-            $kids = $all | Where-Object { $_.ParentProcessId -eq $p } | Select-Object -ExpandProperty ProcessId
-            foreach ($k in $kids) { if ($ids -notcontains $k) { $ids += $k; $next += $k } }
+        foreach ($processId in $frontier) {
+            foreach ($child in ($all | Where-Object ParentProcessId -eq $processId)) {
+                if ($ids -notcontains $child.ProcessId) {
+                    $ids += $child.ProcessId
+                    $next += $child.ProcessId
+                }
+            }
         }
         $frontier = $next
     }
     return $ids
 }
 
-function Get-TreeStats([int]$Root) {
-    $ids = Get-Tree $Root
+function Get-TreeStats([int[]]$Ids) {
     $rss = 0
     $cpu = 0.0
-    foreach ($id in $ids) {
-        $pr = Get-Process -Id $id -ErrorAction SilentlyContinue
-        if ($pr) {
-            $rss += $pr.WorkingSet64
-            $cpu += $pr.TotalProcessorTime.TotalMilliseconds
+    foreach ($processId in $Ids) {
+        $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
+        if ($process) {
+            $rss += $process.WorkingSet64
+            $cpu += $process.TotalProcessorTime.TotalMilliseconds
         }
     }
-    return [pscustomobject]@{ Rss = $rss; Cpu = $cpu; Count = $ids.Count }
+    [pscustomobject]@{ Rss = $rss; Cpu = $cpu; Count = $Ids.Count }
 }
 
-$a = Get-TreeStats $p.Id
-Start-Sleep -Seconds 5
-$b = Get-TreeStats $p.Id
-
-$delta = [math]::Max(0, $b.Cpu - $a.Cpu)
-
-$lines = @(
-    "# RustChrome measurement",
-    "date: $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))",
-    "os: $([System.Environment]::OSVersion.VersionString)",
-    "cpus: $env:NUMBER_OF_PROCESSORS",
-    "exe_bytes: $((Get-Item $Exe).Length)",
-    "pid: $($p.Id)",
-    "processes: $($a.Count) -> $($b.Count)",
-    "rss_kb_after_5s: $([math]::Round($a.Rss / 1kb))",
-    "rss_kb_after_10s: $([math]::Round($b.Rss / 1kb))",
-    "idle_window_s: 5",
-    "idle_cpu_ms: $([math]::Round($delta))",
-    "idle_cpu_percent_of_one_core: $([math]::Round($delta / 50))"
-)
-
-if (Test-Path $startupLog) {
-    $hit = Get-Content $startupLog | Select-String 'startup_ms' | Select-Object -First 1
-    if ($hit) { $lines += $hit.ToString() } else { $lines += "startup_ms: not reported" }
-} else {
-    $lines += "startup_ms: not reported"
+try {
+    for ($run = 1; $run -le $Runs; $run++) {
+        $root = Join-Path $env:TEMP ("rc-measure-" + [Guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory $root | Out-Null
+        $startupLog = Join-Path $root "startup.log"
+        $env:LOCALAPPDATA = $root
+        $env:RUSTCHROME_STARTUP_LOG = $startupLog
+        $process = Start-Process -FilePath $exePath -PassThru
+        Start-Sleep -Seconds 5
+        try {
+            $ids = Get-TreeIds $process.Id
+            $before = Get-TreeStats $ids
+        } catch {
+            Stop-Process -Id $process.Id -ErrorAction SilentlyContinue
+            Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
+            throw
+        }
+        Start-Sleep -Seconds 5
+        $ids = Get-TreeIds $process.Id
+        $after = Get-TreeStats $ids
+        $startup = $null
+        if (Test-Path $startupLog) {
+            $hit = Get-Content $startupLog | Select-String '^startup_ms=' | Select-Object -First 1
+            if ($hit) { $startup = [int]($hit.ToString().Split("=")[1]) }
+        }
+        $results += [pscustomobject]@{
+            Run = $run
+            StartupMs = $startup
+            RssKb10s = [math]::Round($after.Rss / 1kb)
+            Processes = $after.Count
+            IdleCpuMs5s = [math]::Round($after.Cpu - $before.Cpu)
+            IdleCpuPercent = [math]::Round(($after.Cpu - $before.Cpu) / 50, 2)
+        }
+        (Get-Process -Id $process.Id -ErrorAction SilentlyContinue).CloseMainWindow() | Out-Null
+        Wait-Process -Id $process.Id -Timeout 15 -ErrorAction SilentlyContinue
+        foreach ($processId in $ids) {
+            if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
+                Stop-Process -Id $processId -ErrorAction SilentlyContinue
+            }
+        }
+        Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 1
+    }
+} finally {
+    $env:LOCALAPPDATA = $oldLocal
+    $env:RUSTCHROME_STARTUP_LOG = $oldLog
 }
 
-$lines | Set-Content -Path $Out
+function Get-Median([object[]]$Values) {
+    $sorted = @($Values | Where-Object { $_ -ne $null } | Sort-Object)
+    if ($sorted.Count -eq 0) { return $null }
+    $sorted[[math]::Floor($sorted.Count / 2)]
+}
+
+$median = [ordered]@{
+    date_utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    os = [Environment]::OSVersion.VersionString
+    cpus = $env:NUMBER_OF_PROCESSORS
+    runs = $Runs
+    exe_bytes = (Get-Item $exePath).Length
+    startup_ms = Get-Median @($results.StartupMs)
+    rss_kb_10s = Get-Median @($results.RssKb10s)
+    process_count = Get-Median @($results.Processes)
+    idle_cpu_ms_5s = Get-Median @($results.IdleCpuMs5s)
+    idle_cpu_percent_one_core = Get-Median @($results.IdleCpuPercent)
+}
+
+$median.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" } | Set-Content $Out
+$results | Format-Table -AutoSize
 Get-Content $Out
-
-Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Remove-Item $startupLog -ErrorAction SilentlyContinue

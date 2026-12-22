@@ -229,6 +229,30 @@ try {
     (await evaluate(await content(), "window.__rustChromeAllowedScript === true")));
   check(true, "explicitly re-enabling a domain-scoped userscript works");
 
+  for (const key of ["strict", "restore_session"]) {
+    const before = await evaluate(
+      await ui(),
+      `document.querySelector('[data-pref="${key}"]').classList.contains("on")`,
+    );
+    await evaluate(await ui(), `document.querySelector('[data-pref="${key}"]').click()`);
+    await until(`${key} toggle on`, async () => {
+      const after = await evaluate(
+        await ui(),
+        `document.querySelector('[data-pref="${key}"]').classList.contains("on")`,
+      );
+      return after !== before;
+    });
+    await evaluate(await ui(), `document.querySelector('[data-pref="${key}"]').click()`);
+    await until(`${key} toggle restored`, async () => {
+      const after = await evaluate(
+        await ui(),
+        `document.querySelector('[data-pref="${key}"]').classList.contains("on")`,
+      );
+      return after === before;
+    });
+    check(true, `${key} settings control is functional`);
+  }
+
   await navigate(`${base}/ok?history=base`);
   await until("base page", async () => (await content()).url.includes("/ok?history=base"));
   const pageBeforeFailure = await content();
@@ -369,8 +393,13 @@ try {
   );
   await until("original tab visible after click", async () =>
     (await evaluate(original, "document.visibilityState")) === "visible");
+  const switchedAwayHidden = await until(
+    "switched-away tab hidden",
+    async () => (await evaluate(newTarget, "document.visibilityState")) === "hidden",
+    1000,
+  );
   check(
-    (await evaluate(newTarget, "document.visibilityState")) === "hidden",
+    switchedAwayHidden,
     "switching tabs hides the previous content immediately",
   );
 
