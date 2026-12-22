@@ -103,6 +103,9 @@ struct Tab {
     media_screen: bool,
     audio_playback: bool,
     media_poll_pending: bool,
+    pinned: bool,
+    muted: bool,
+    favicon: Option<String>,
 }
 
 struct PopupRequest {
@@ -322,19 +325,22 @@ impl App {
     /// badly, the tabs it had are restored first.
     pub fn boot(&mut self) {
         let prev = self.session.clone();
-        if self.compat.is_none()
-            && self.prefs.keep_session
-            && self.prefs.restore_session
-            && features::crashed(&prev)
-        {
-            self.trace(&format!(
-                "restoring {} tab(s) after a crash",
-                prev.tabs.len()
-            ));
-            let urls: Vec<String> = prev.tabs.iter().take(20).cloned().collect();
-            let active = prev.active.min(urls.len().saturating_sub(1));
-            for (index, url) in urls.into_iter().enumerate() {
-                self.new_tab(Some(url), index == active);
+        if self.compat.is_none() {
+            let plan = features::resolve_startup_plan(
+                &prev,
+                self.prefs.startup_mode,
+                &self.prefs.startup_urls,
+                self.prefs.restore_session && self.prefs.keep_session,
+            );
+            if !plan.tabs.is_empty() {
+                self.trace(&format!(
+                    "startup plan: {} tab(s), active={}",
+                    plan.tabs.len(),
+                    plan.active
+                ));
+                for (index, tab) in plan.tabs.into_iter().enumerate() {
+                    self.new_tab_record(tab, index == plan.active);
+                }
             }
         }
         self.trace(&format!(
@@ -509,16 +515,26 @@ impl App {
     // ------------------------------------------------------------------- tabs
 
     pub fn new_tab(&mut self, url: Option<String>, activate: bool) {
+        self.new_tab_record(
+            features::SessionTab {
+                url: url.unwrap_or_default(),
+                ..features::SessionTab::default()
+            },
+            activate,
+        );
+    }
+
+    fn new_tab_record(&mut self, record: features::SessionTab, activate: bool) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        let url = url.unwrap_or_default();
+        let url = record.url;
         let create_now = activate;
         self.tabs.push(Tab {
             id,
             controller: None,
             webview: None,
             controller_requested: false,
-            title: String::new(),
+            title: record.title,
             url: url.clone(),
             zoom: self.prefs.zoom,
             scripts: Vec::new(),
@@ -537,6 +553,9 @@ impl App {
             media_screen: false,
             audio_playback: false,
             media_poll_pending: false,
+            pinned: record.pinned,
+            muted: record.muted,
+            favicon: record.favicon,
         });
         if create_now {
             self.active_id = Some(id);
@@ -547,6 +566,7 @@ impl App {
 
         self.relayout();
         self.push_state();
+        id
     }
 
     fn start_controller(&mut self, id: u64) {
@@ -627,6 +647,9 @@ impl App {
                     let _ = created.controller.SetZoomFactor(zoom);
                     let _ = created.controller.SetIsVisible(is_active);
                     webview::set_rasterization(&created.controller, window::dpi_scale(self.hwnd));
+                    if let Ok(webview8) = created.webview.cast::<ICoreWebView2_8>() {
+                        let _ = webview8.SetIsMuted(self.tabs[idx].muted);
+                    }
                 }
                 self.wire_events(&created.webview, &created.controller, id);
                 self.tabs[idx].controller = Some(created.controller);
@@ -722,6 +745,9 @@ impl App {
             media_screen: false,
             audio_playback: false,
             media_poll_pending: false,
+            pinned: false,
+            muted: false,
+            favicon: None,
         });
         self.active_id = Some(id);
         self.sync_controller_visibility();
@@ -2128,6 +2154,15 @@ impl App {
     }
 
     fn close_tab(&mut self, id: u64) {
+        if self.tabs.iter().any(|tab| tab.id == id && tab.pinned) {
+            self.notice = Some("Pinned tabs stay open until explicitly unpinned".into());
+            self.push_state();
+            return;
+        }
+        self.close_tab_force(id);
+    }
+
+    fn close_tab_force(&mut self, id: u64) {
         let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
@@ -2158,6 +2193,29 @@ impl App {
                 self.activate(active_id);
             }
         }
+        self.persist_session();
+        self.push_state();
+    }
+
+    fn set_tab_pinned(&mut self, id: u64, pinned: bool) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        self.tabs[index].pinned = pinned;
+        self.tabs.sort_by_key(|tab| !tab.pinned);
+        self.persist_session();
+        self.relayout();
+        self.push_state();
+    }
+
+    fn move_pinned_tab(&mut self, id: u64, position: usize) {
+        let Some(from) = self.tabs.iter().position(|tab| tab.id == id && tab.pinned) else {
+            return;
+        };
+        let pinned_count = self.tabs.iter().filter(|tab| tab.pinned).count();
+        let to = position.min(pinned_count.saturating_sub(1));
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
         self.persist_session();
         self.push_state();
     }
@@ -2296,7 +2354,7 @@ impl App {
             return;
         };
         let url = tab.url.clone();
-        if url.is_empty() || !self.bookmarks.contains_url(&url) {
+        if url.is_empty() || (!self.bookmarks.contains_url(&url) && !tab.pinned) {
             return;
         }
         let Some(webview) = tab.webview.clone() else {
@@ -2347,7 +2405,7 @@ impl App {
         use std::hash::{Hash, Hasher};
 
         let ids = self.bookmarks.ids_for_url(&url);
-        if ids.is_empty() {
+        if ids.is_empty() && !self.tabs.iter().any(|tab| tab.pinned && tab.url == url) {
             return;
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -2365,6 +2423,9 @@ impl App {
         ));
         for id in ids {
             let _ = self.bookmarks.set_favicon(&id, favicon.clone());
+        }
+        for tab in self.tabs.iter_mut().filter(|tab| tab.url == url) {
+            tab.favicon = favicon.clone();
         }
         if let Err(error) = store::save_bookmark_store(&self.bookmarks) {
             self.notice = Some(format!("Save bookmark favicon failed: {error}"));
@@ -2740,13 +2801,25 @@ impl App {
             self.session = SessionState::default();
             return;
         }
-        let urls: Vec<String> = self
+        let tab_records: Vec<features::SessionTab> = self
             .tabs
             .iter()
-            .map(|t| t.url.clone())
-            .filter(|u| !u.is_empty())
+            .filter(|tab| !tab.url.is_empty())
+            .map(|tab| features::SessionTab {
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                pinned: tab.pinned,
+                muted: tab.muted,
+                favicon: tab.favicon.clone(),
+            })
             .collect();
-        self.session.tabs = urls;
+        self.session.tab_records = tab_records;
+        self.session.tabs = self
+            .session
+            .tab_records
+            .iter()
+            .map(|tab| tab.url.clone())
+            .collect();
         self.session.active = self.active_index();
         self.session.dirty = true;
         if !self.session_flush_pending.replace(true) {
@@ -2754,6 +2827,31 @@ impl App {
                 let _ = PostMessageW(Some(self.hwnd), WM_FLUSH_SESSION, WPARAM(0), LPARAM(0));
             }
         }
+    }
+
+    fn finalize_clean_session(&mut self) {
+        if !self.prefs.keep_session {
+            self.session = SessionState::default();
+            return;
+        }
+        self.persist_session();
+        if self.prefs.startup_mode != features::StartupMode::Continue {
+            self.session.tab_records.retain(|tab| tab.pinned);
+            self.session.tabs = self
+                .session
+                .tab_records
+                .iter()
+                .map(|tab| tab.url.clone())
+                .collect();
+            self.session.active = self
+                .session
+                .tab_records
+                .iter()
+                .position(|tab| tab.pinned)
+                .unwrap_or(0);
+        }
+        self.session.dirty = false;
+        let _ = self.session.save();
     }
 
     pub fn push_state(&self) {
@@ -2791,6 +2889,9 @@ impl App {
                     "title": if t.title.is_empty() { "New Tab" } else { t.title.as_str() },
                     "loading": t.loading,
                     "active": Some(t.id) == self.active_id,
+                    "pinned": t.pinned,
+                    "muted": t.muted,
+                    "favicon": t.favicon,
                     "media": {
                         "audio": t.media_audio,
                         "video": t.media_video,
@@ -2953,6 +3054,13 @@ impl App {
                 "strict": self.prefs.strict,
                 "restore_session": self.prefs.restore_session,
                 "keep_session": self.prefs.keep_session,
+                "startup_mode": match self.prefs.startup_mode {
+                    features::StartupMode::NewTab => "new_tab",
+                    features::StartupMode::Continue => "continue",
+                    features::StartupMode::SpecificPage => "specific_page",
+                    features::StartupMode::MultiplePages => "multiple_pages",
+                },
+                "startup_urls": self.prefs.startup_urls,
                 "show_bookmarks": self.prefs.show_bookmarks,
                 "engine": self.prefs.engine,
                 "zoom": self.prefs.zoom,
@@ -3070,6 +3178,19 @@ impl App {
                 if let Some(id) = msg.id {
                     self.activate(id);
                 }
+            }
+            "tabpin" => {
+                if let Some(id) = msg.id {
+                    self.set_tab_pinned(id, msg.allow.unwrap_or(true));
+                }
+            }
+            "tabmovepinned" => {
+                if let Some(id) = msg.id {
+                    self.move_pinned_tab(id, msg.position.unwrap_or(0));
+                }
+            }
+            "closetabforce" => {
+                self.close_tab_force(msg.id.unwrap_or(0));
             }
             "reopen" => self.reopen_closed(),
             "reopenat" => {
@@ -3454,7 +3575,24 @@ impl App {
     fn switch_session_mode(&mut self, old_keep_session: bool) {
         if old_keep_session {
             self.session.dirty = false;
-            self.session.tabs.clear();
+            self.session.tab_records = self
+                .tabs
+                .iter()
+                .filter(|tab| tab.pinned && !tab.url.is_empty())
+                .map(|tab| features::SessionTab {
+                    url: tab.url.clone(),
+                    title: tab.title.clone(),
+                    pinned: true,
+                    muted: tab.muted,
+                    favicon: tab.favicon.clone(),
+                })
+                .collect();
+            self.session.tabs = self
+                .session
+                .tab_records
+                .iter()
+                .map(|tab| tab.url.clone())
+                .collect();
             let _ = self.session.save();
         }
         self.discard_tabs();
@@ -3464,6 +3602,17 @@ impl App {
         } else {
             SessionState::default()
         };
+        if self.prefs.keep_session {
+            let plan = features::resolve_startup_plan(
+                &self.session,
+                features::StartupMode::NewTab,
+                &[],
+                false,
+            );
+            for tab in plan.tabs {
+                self.new_tab_record(tab, false);
+            }
+        }
         self.new_tab(None, true);
         self.notice = Some(if self.prefs.keep_session {
             "Standard Session: logins are kept; a new tab is ready".into()
@@ -3477,6 +3626,7 @@ impl App {
     fn reset_identity(&mut self) {
         self.session.closed.clear();
         self.session.tabs.clear();
+        self.session.tab_records.clear();
         if self.prefs.keep_session {
             self.session.dirty = false;
             let _ = self.session.save();
@@ -4043,13 +4193,10 @@ fn run_shutdown(hwnd: HWND) {
     clear_profiles(&profiles, Duration::from_secs(3));
 
     // A clean exit: the session is no longer "dirty", so the next start does
-    // not treat this as a crash.
+    // not treat this as a crash. Continue mode keeps the complete tab set;
+    // every other mode keeps only persistent pinned tabs.
     with_app(|a| {
-        if a.prefs.keep_session {
-            a.session.dirty = false;
-            a.session.tabs.clear();
-            let _ = a.session.save();
-        }
+        a.finalize_clean_session();
     });
 
     for c in controllers {

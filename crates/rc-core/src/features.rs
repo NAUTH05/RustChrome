@@ -383,6 +383,131 @@ fn escape_text(s: &str) -> String {
 
 // ------------------------------------------------------------------ session
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct SessionTab {
+    pub url: String,
+    pub title: String,
+    pub pinned: bool,
+    pub muted: bool,
+    pub favicon: Option<String>,
+}
+
+impl Default for SessionTab {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            title: "New Tab".into(),
+            pinned: false,
+            muted: false,
+            favicon: None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupMode {
+    #[default]
+    NewTab,
+    Continue,
+    SpecificPage,
+    MultiplePages,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartupPlan {
+    pub tabs: Vec<SessionTab>,
+    pub active: usize,
+}
+
+pub const MAX_STARTUP_TABS: usize = 20;
+
+pub fn normalize_startup_urls(urls: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    urls.iter()
+        .filter_map(|url| {
+            let normalized = url.trim();
+            (safe_bookmark_url(normalized).is_some() && seen.insert(normalized.to_string()))
+                .then(|| normalized.to_string())
+        })
+        .take(MAX_STARTUP_TABS)
+        .collect()
+}
+
+pub fn resolve_startup_plan(
+    previous: &SessionState,
+    mode: StartupMode,
+    configured: &[String],
+    crash_restore: bool,
+) -> StartupPlan {
+    let previous_records = previous.record_tabs();
+    let restore_previous = (crash_restore && crashed(previous)) || mode == StartupMode::Continue;
+    let pinned: Vec<SessionTab> = previous_records
+        .iter()
+        .filter(|tab| tab.pinned)
+        .cloned()
+        .collect();
+    let mut tabs = if restore_previous {
+        previous_records.clone()
+    } else {
+        pinned
+    };
+    if !restore_previous {
+        match mode {
+            StartupMode::SpecificPage => {
+                if let Some(url) = normalize_startup_urls(configured).into_iter().next() {
+                    tabs.push(SessionTab {
+                        url,
+                        ..SessionTab::default()
+                    });
+                }
+            }
+            StartupMode::MultiplePages => {
+                tabs.extend(
+                    normalize_startup_urls(configured)
+                        .into_iter()
+                        .map(|url| SessionTab {
+                            url,
+                            ..SessionTab::default()
+                        }),
+                );
+            }
+            StartupMode::NewTab => tabs.push(SessionTab::default()),
+            StartupMode::Continue => {}
+        }
+    }
+
+    let mut deduplicated = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for tab in tabs {
+        if (tab.url.is_empty() || safe_bookmark_url(&tab.url).is_some())
+            && seen.insert(tab.url.clone())
+        {
+            deduplicated.push(tab);
+        }
+        if deduplicated.len() == MAX_STARTUP_TABS {
+            break;
+        }
+    }
+    deduplicated.sort_by_key(|tab| !tab.pinned);
+    let active_url = previous
+        .record_tabs()
+        .get(previous.active)
+        .map(|tab| tab.url.clone());
+    let active = if restore_previous {
+        active_url
+            .and_then(|url| deduplicated.iter().position(|tab| tab.url == url))
+            .unwrap_or(0)
+    } else {
+        deduplicated.iter().position(|tab| !tab.pinned).unwrap_or(0)
+    };
+    StartupPlan {
+        tabs: deduplicated,
+        active,
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct SessionState {
@@ -392,6 +517,7 @@ pub struct SessionState {
     pub dirty: bool,
     /// Open tabs, in order. Empty means "nothing to restore".
     pub tabs: Vec<String>,
+    pub tab_records: Vec<SessionTab>,
     /// Recently closed URLs, newest last.
     pub closed: Vec<String>,
     /// Which tab was active.
@@ -401,9 +527,10 @@ pub struct SessionState {
 impl Default for SessionState {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             dirty: false,
             tabs: Vec::new(),
+            tab_records: Vec::new(),
             closed: Vec::new(),
             active: 0,
         }
@@ -418,16 +545,84 @@ impl SessionState {
     }
 
     pub fn load() -> Self {
-        std::fs::read_to_string(Self::path())
+        let Ok(raw) = std::fs::read_to_string(Self::path()) else {
+            return Self::default();
+        };
+        let raw_version = serde_json::from_str::<Value>(&raw)
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .and_then(|value| value.get("version").and_then(Value::as_u64))
+            .unwrap_or(1);
+        let state = Self::from_json(&raw);
+        let legacy = raw_version < 2;
+        if legacy {
+            let backup = Self::path().with_extension("json.bak");
+            if !backup.exists() {
+                let _ = std::fs::write(&backup, raw.as_bytes());
+            }
+            let _ = state.save();
+        }
+        state
+    }
+
+    pub fn from_json(raw: &str) -> Self {
+        let mut state: Self = serde_json::from_str(raw).unwrap_or_default();
+        if state.tab_records.is_empty() && !state.tabs.is_empty() {
+            state.tab_records = state
+                .tabs
+                .iter()
+                .cloned()
+                .map(|url| SessionTab {
+                    url,
+                    ..SessionTab::default()
+                })
+                .collect();
+        }
+        state.version = 2;
+        state.tabs = state
+            .tab_records
+            .iter()
+            .map(|tab| tab.url.clone())
+            .collect();
+        state
     }
 
     pub fn save(&self) -> std::io::Result<()> {
+        let mut state = self.clone();
+        state.version = 2;
+        if state.tab_records.is_empty() && !state.tabs.is_empty() {
+            state.tab_records = state
+                .tabs
+                .iter()
+                .cloned()
+                .map(|url| SessionTab {
+                    url,
+                    ..SessionTab::default()
+                })
+                .collect();
+        }
+        state.tabs = state
+            .tab_records
+            .iter()
+            .map(|tab| tab.url.clone())
+            .collect();
         let tmp = Self::path().with_extension("tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::write(&tmp, serde_json::to_string_pretty(&state)?)?;
         std::fs::rename(&tmp, Self::path())
+    }
+
+    pub fn record_tabs(&self) -> Vec<SessionTab> {
+        if self.tab_records.is_empty() {
+            self.tabs
+                .iter()
+                .cloned()
+                .map(|url| SessionTab {
+                    url,
+                    ..SessionTab::default()
+                })
+                .collect()
+        } else {
+            self.tab_records.clone()
+        }
     }
 
     pub fn push_closed(&mut self, url: &str) {
@@ -973,6 +1168,60 @@ mod tests {
         assert_eq!(
             s.take_closed().unwrap(),
             format!("https://x/{}", MAX_CLOSED + 4)
+        );
+    }
+
+    #[test]
+    fn startup_plan_preserves_pins_deduplicates_and_restores_active() {
+        let previous = SessionState {
+            version: 2,
+            tab_records: vec![
+                SessionTab {
+                    url: "https://pin.test/".into(),
+                    pinned: true,
+                    ..SessionTab::default()
+                },
+                SessionTab {
+                    url: "https://active.test/".into(),
+                    ..SessionTab::default()
+                },
+            ],
+            active: 1,
+            ..SessionState::default()
+        };
+        let restored = resolve_startup_plan(&previous, StartupMode::Continue, &[], false);
+        assert_eq!(restored.tabs.len(), 2);
+        assert_eq!(restored.active, 1);
+        assert!(restored.tabs[0].pinned);
+
+        let configured = resolve_startup_plan(
+            &previous,
+            StartupMode::MultiplePages,
+            &[
+                "https://pin.test/".into(),
+                "https://two.test/".into(),
+                "https://two.test/".into(),
+            ],
+            false,
+        );
+        assert_eq!(configured.tabs.len(), 2);
+        assert!(configured.tabs[0].pinned);
+        assert_eq!(configured.tabs[1].url, "https://two.test/");
+    }
+
+    #[test]
+    fn legacy_session_migrates_to_tab_records() {
+        let session = SessionState::from_json(
+            r#"{"version":1,"dirty":true,"tabs":["https://one.test/"],"closed":[],"active":0}"#,
+        );
+        assert_eq!(session.version, 2);
+        assert_eq!(
+            session.tabs,
+            session
+                .record_tabs()
+                .into_iter()
+                .map(|tab| tab.url)
+                .collect::<Vec<_>>()
         );
     }
 

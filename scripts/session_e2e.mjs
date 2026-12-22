@@ -302,6 +302,109 @@ try {
     activeAddress.includes("restore=1") && restored.tabs[1].active;
   if (!lazyRestoreOk) failed++;
   console.log(`${lazyRestoreOk ? "ok  " : "FAIL"} Crash restore creates only the saved active controller`);
+
+  const pinnedId = restored.tabs[1].id;
+  await send({ cmd: "tabpin", id: pinnedId, allow: true });
+  await until("tab pinned", async () =>
+    (await evaluate(restored.ui, "window.__rustChromeState.tabs")).find(
+      (tab) => tab.id === pinnedId,
+    )?.pinned);
+  await send({ cmd: "closetab", id: pinnedId });
+  const protectedPinned = await evaluate(
+    restored.ui,
+    "window.__rustChromeState.tabs.some(tab => tab.id === " + pinnedId + ")",
+  );
+  if (!protectedPinned) failed++;
+  console.log(`${protectedPinned ? "ok  " : "FAIL"} Pinned tabs cannot be closed accidentally`);
+  await close();
+
+  await launch();
+  const pinnedStartup = await until("pinned startup restore", async () => {
+    const ui = await uiTarget();
+    const tabs = await evaluate(ui, "window.__rustChromeState.tabs");
+    const pages = await targets();
+    return tabs.filter((tab) => tab.pinned).length === 1 &&
+      tabs.length === 2 &&
+      pages.length === 2
+      ? { ui, tabs }
+      : false;
+  });
+  if (pinnedStartup.tabs[0].pinned !== true) failed++;
+  console.log(`${pinnedStartup.tabs[0].pinned ? "ok  " : "FAIL"} Standard startup restores a pinned tab before the new tab`);
+  await send({ cmd: "tabpin", id: pinnedStartup.tabs[0].id, allow: false });
+  await send({
+    cmd: "setpref",
+    key: "startup_urls",
+    value: [
+      `${site}?startup=specific`,
+      `${site}?startup=specific`,
+      "javascript:alert(1)",
+    ],
+  });
+  await send({ cmd: "setpref", key: "startup_mode", value: "specific_page" });
+  await close();
+  await launch();
+  const specific = await until("specific startup page", async () => {
+    const ui = await uiTarget();
+    const tabs = await evaluate(ui, "window.__rustChromeState.tabs");
+    const address = await evaluate(ui, "document.getElementById('omnibox').value");
+    return tabs.length === 1 && address.includes("startup=specific")
+      ? tabs
+      : false;
+  });
+  console.log(`ok   Specific startup validates and de-duplicates URLs (${specific.length} tab)`);
+  await send({
+    cmd: "setpref",
+    key: "startup_urls",
+    value: [`${site}?startup=0`, `${site}?startup=1`],
+  });
+  await send({ cmd: "setpref", key: "startup_mode", value: "multiple_pages" });
+  await close();
+  await launch();
+  const multiple = await until("multiple startup pages", async () => {
+    const ui = await uiTarget();
+    const tabs = await evaluate(ui, "window.__rustChromeState?.tabs || []");
+    const pages = await targets();
+    return tabs.length === 2 &&
+      tabs[0].active &&
+      pages.length === 2
+      ? tabs
+      : false;
+  });
+  if (multiple.length !== 2) failed++;
+  console.log(`${multiple.length === 2 ? "ok  " : "FAIL"} Multiple startup pages create metadata lazily with one active controller`);
+  await send({ cmd: "setpref", key: "startup_mode", value: "continue" });
+  await send({ cmd: "activate", id: multiple[1].id });
+  await close();
+  await launch();
+  const continued = await until("continued startup session", async () => {
+    const ui = await uiTarget();
+    const tabs = await evaluate(ui, "window.__rustChromeState?.tabs || []");
+    const pages = await targets();
+    return tabs.length === 2 &&
+      tabs[1].active &&
+      pages.length === 2
+      ? tabs
+      : false;
+  });
+  if (!continued[1].active) failed++;
+  console.log(`${continued[1].active ? "ok  " : "FAIL"} Continue mode restores the active tab and stays lazy`);
+  await close();
+
+  await launch(false);
+  const privateTab = await until("Private tab before pin", async () => {
+    const ui = await uiTarget();
+    return (await evaluate(ui, "window.__rustChromeState.tabs")).find((tab) => tab.active);
+  });
+  await send({ cmd: "tabpin", id: privateTab.id, allow: true });
+  await close();
+  await launch(true);
+  const privatePinGone = await until("Private pin not restored", async () => {
+    const ui = await uiTarget();
+    const tabs = await evaluate(ui, "window.__rustChromeState?.tabs || []");
+    return tabs.length > 0 && !tabs.some((tab) => tab.pinned) && true;
+  });
+  console.log(`${privatePinGone ? "ok  " : "FAIL"} Private pinned tabs are temporary and never restore`);
   await close();
 } catch (e) {
   failed++;

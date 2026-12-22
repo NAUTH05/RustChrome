@@ -64,6 +64,9 @@
   }
   .tab:hover { background: var(--tab-hover); }
   .tab.active { background: var(--tab-active-bg); color: var(--tab-active-fg); }
+  .tab.pinned { width: 44px; min-width: 44px; max-width: 44px; padding: 0 8px; }
+  .tab.pinned .title { display: none; }
+  .tab .favicon { width: 16px; height: 16px; object-fit: contain; flex: 0 0 auto; }
   .tab .title {
     flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; font-size: 12px;
@@ -360,6 +363,22 @@
       <option value="standard">Standard</option>
     </select>
   </div>
+
+  <div class="row">
+    <div><div class="label">On startup</div><div class="hint">Configured pages are settings; Private history is never restored</div></div>
+    <select id="startup-mode">
+      <option value="new_tab">Open new tab</option>
+      <option value="continue">Continue where I left off</option>
+      <option value="specific_page">Open a specific page</option>
+      <option value="multiple_pages">Open multiple pages</option>
+    </select>
+  </div>
+  <div class="row">
+    <input id="startup-url-input" placeholder="https://example.com/"
+           style="flex:1;min-width:0;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px">
+    <button class="link" id="startup-url-add">Add</button>
+  </div>
+  <div id="startup-url-list"></div>
 
   <div class="row">
     <div><div class="label">Restore tabs after a crash</div><div class="hint">A clean exit closes them; only a crash brings them back</div></div>
@@ -740,8 +759,17 @@
     tabs.textContent = "";
     for (const t of s.tabs) {
       const el = document.createElement("div");
-      el.className = "tab" + (t.active ? " active" : "");
+      el.className = "tab" + (t.active ? " active" : "") + (t.pinned ? " pinned" : "");
       el.dataset.id = t.id;
+      el.draggable = !!t.pinned;
+
+      if (t.favicon) {
+        const favicon = document.createElement("img");
+        favicon.className = "favicon";
+        favicon.src = t.favicon;
+        favicon.alt = "";
+        el.appendChild(favicon);
+      }
 
       if (t.loading) {
         const sp = document.createElement("div");
@@ -771,8 +799,27 @@
       close.textContent = "✕";
       close.addEventListener("click", (e) => { e.stopPropagation(); post({ cmd: "closetab", id: t.id }); });
       el.appendChild(close);
+      if (t.pinned) close.classList.add("hidden");
 
       el.addEventListener("click", () => post({ cmd: "activate", id: t.id }));
+      el.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+        post({ cmd: "tabpin", id: t.id, allow: !t.pinned });
+      });
+      el.addEventListener("dragstart", (event) => {
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", String(t.id));
+      });
+      el.addEventListener("dragover", (event) => {
+        if (t.pinned) event.preventDefault();
+      });
+      el.addEventListener("drop", (event) => {
+        event.preventDefault();
+        const id = Number(event.dataTransfer.getData("text/plain"));
+        const pinnedIds = (state?.tabs || []).filter((tab) => tab.pinned).map((tab) => tab.id);
+        const position = pinnedIds.indexOf(t.id);
+        if (id && position >= 0) post({ cmd: "tabmovepinned", id, position });
+      });
       el.addEventListener("auxclick", (e) => { if (e.button === 1) post({ cmd: "closetab", id: t.id }); });
       tabs.appendChild(el);
     }
@@ -885,6 +932,47 @@
     const sm = $("session-mode");
     const want = s.prefs.keep_session ? "standard" : "private";
     if (sm.value !== want) sm.value = want;
+    const startupMode = $("startup-mode");
+    if (startupMode.value !== s.prefs.startup_mode) startupMode.value = s.prefs.startup_mode;
+    const startupList = $("startup-url-list");
+    if (!startupList.contains(document.activeElement)) {
+      startupList.textContent = "";
+      (s.prefs.startup_urls || []).forEach((url, index, urls) => {
+        const row = document.createElement("div");
+        row.className = "row";
+        const input = document.createElement("input");
+        input.value = url;
+        input.style.cssText = "flex:1;min-width:0;padding:5px 8px;font:inherit;background:var(--url-bg);color:var(--url-fg);border:1px solid var(--sep);border-radius:6px";
+        input.addEventListener("change", () => {
+          const next = urls.slice();
+          next[index] = input.value.trim();
+          post({ cmd: "setpref", key: "startup_urls", value: next });
+        });
+        row.appendChild(input);
+        const move = (delta, label) => {
+          const button = document.createElement("button");
+          button.className = "link";
+          button.textContent = label;
+          button.disabled = index + delta < 0 || index + delta >= urls.length;
+          button.addEventListener("click", () => {
+            const next = urls.slice();
+            [next[index], next[index + delta]] = [next[index + delta], next[index]];
+            post({ cmd: "setpref", key: "startup_urls", value: next });
+          });
+          row.appendChild(button);
+        };
+        move(-1, "↑");
+        move(1, "↓");
+        const remove = document.createElement("button");
+        remove.className = "link";
+        remove.textContent = "Remove";
+        remove.addEventListener("click", () => {
+          post({ cmd: "setpref", key: "startup_urls", value: urls.filter((_, i) => i !== index) });
+        });
+        row.appendChild(remove);
+        startupList.appendChild(row);
+      });
+    }
 
     // recently closed
     const cl = $("closed-list");
@@ -1331,6 +1419,19 @@
     } else {
       e.target.value = state.prefs.keep_session ? "standard" : "private";
     }
+  });
+  $("startup-mode").addEventListener("change", (event) => {
+    post({ cmd: "setpref", key: "startup_mode", value: event.target.value });
+  });
+  $("startup-url-add").addEventListener("click", () => {
+    const url = $("startup-url-input").value.trim();
+    if (!url) return;
+    post({
+      cmd: "setpref",
+      key: "startup_urls",
+      value: [...(state?.prefs?.startup_urls || []), url],
+    });
+    $("startup-url-input").value = "";
   });
 
   function openFind() {

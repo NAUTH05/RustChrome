@@ -36,6 +36,8 @@ pub struct Prefs {
     pub keep_session: bool,
     /// Reopen the tabs from the previous run when it ended in a crash.
     pub restore_session: bool,
+    pub startup_mode: crate::features::StartupMode,
+    pub startup_urls: Vec<String>,
     /// User-defined search engines, in addition to the built-in list.
     pub engines: Vec<crate::features::CustomEngine>,
     pub show_bookmarks: bool,
@@ -59,6 +61,8 @@ impl Default for Prefs {
             strict: false,
             keep_session: false,
             restore_session: true,
+            startup_mode: crate::features::StartupMode::NewTab,
+            startup_urls: Vec::new(),
             engines: Vec::new(),
             show_bookmarks: true,
             // Same default as the GTK build (HOME + search are Google).
@@ -109,12 +113,25 @@ impl Prefs {
             p.theme = crate::themes::DEFAULT_ID.to_string();
         }
         p.zoom = p.zoom.clamp(0.25, 5.0);
+        p.startup_urls = crate::features::normalize_startup_urls(&p.startup_urls);
         p
     }
 
     pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::path();
+        if path.exists()
+            && std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                .is_some_and(|value| value.get("startup_mode").is_none())
+        {
+            let backup = path.with_extension("json.bak");
+            if !backup.exists() {
+                let _ = std::fs::copy(&path, backup);
+            }
+        }
         let s = serde_json::to_string_pretty(self)?;
-        write_atomic(&Self::path(), s.as_bytes())
+        write_atomic(&path, s.as_bytes())
     }
 
     /// Resolve a search template, honouring custom engines.
@@ -186,6 +203,24 @@ impl Prefs {
             "keep_session" => self.set_keep_session(value.as_bool().unwrap_or(self.keep_session)),
             "restore_session" => {
                 self.restore_session = value.as_bool().unwrap_or(self.restore_session)
+            }
+            "startup_mode" => {
+                self.startup_mode = match value.as_str().unwrap_or("new_tab") {
+                    "continue" => crate::features::StartupMode::Continue,
+                    "specific_page" => crate::features::StartupMode::SpecificPage,
+                    "multiple_pages" => crate::features::StartupMode::MultiplePages,
+                    _ => crate::features::StartupMode::NewTab,
+                }
+            }
+            "startup_urls" => {
+                if let Some(urls) = value.as_array() {
+                    self.startup_urls = crate::features::normalize_startup_urls(
+                        &urls
+                            .iter()
+                            .filter_map(|url| url.as_str().map(str::to_string))
+                            .collect::<Vec<_>>(),
+                    );
+                }
             }
             "show_bookmarks" => {
                 self.show_bookmarks = value.as_bool().unwrap_or(self.show_bookmarks)
@@ -937,6 +972,18 @@ mod tests {
         p.set_json("force_dark", &serde_json::json!(true));
         assert_eq!(p.zoom, 1.3);
         assert!(!p.antifp);
+    }
+
+    #[test]
+    fn startup_preferences_validate_and_deduplicate_urls() {
+        let prefs = Prefs::from_json(
+            r#"{"startup_mode":"multiple_pages","startup_urls":["https://one.test/","javascript:alert(1)","https://one.test/"]}"#,
+        );
+        assert_eq!(
+            prefs.startup_mode,
+            crate::features::StartupMode::MultiplePages
+        );
+        assert_eq!(prefs.startup_urls, vec!["https://one.test/"]);
     }
 
     #[test]
