@@ -333,7 +333,7 @@ try {
   await launch();
   const pinnedStartup = await until("pinned startup restore", async () => {
     const ui = await uiTarget();
-    const tabs = await evaluate(ui, "window.__rustChromeState.tabs");
+    const tabs = await evaluate(ui, "window.__rustChromeState?.tabs || []");
     const pages = await targets();
     return tabs.filter((tab) => tab.pinned).length === 1 &&
       tabs.length === 2 &&
@@ -358,7 +358,7 @@ try {
   await launch();
   const specific = await until("specific startup page", async () => {
     const ui = await uiTarget();
-    const tabs = await evaluate(ui, "window.__rustChromeState.tabs");
+    const tabs = await evaluate(ui, "window.__rustChromeState?.tabs || []");
     const address = await evaluate(ui, "document.getElementById('omnibox').value");
     return tabs.length === 1 && address.includes("startup=specific")
       ? tabs
@@ -401,12 +401,28 @@ try {
   });
   if (!continued[1].active) failed++;
   console.log(`${continued[1].active ? "ok  " : "FAIL"} Continue mode restores the active tab and stays lazy`);
+  await send({ cmd: "newtab" });
+  const blank = await until("active blank tab", async () => {
+    const state = await evaluate(await uiTarget(), "window.__rustChromeState");
+    const active = state?.tabs?.find((tab) => tab.active);
+    return active && active.url === "" ? active : false;
+  });
+  await close();
+  await launch();
+  const blankRestored = await until("active blank tab restored", async () => {
+    const ui = await uiTarget();
+    const state = await evaluate(ui, "window.__rustChromeState");
+    const active = state?.tabs?.find((tab) => tab.active);
+    return active && active.url === "" && state;
+  });
+  if (!blankRestored) failed++;
+  console.log(`${blankRestored ? "ok  " : "FAIL"} Continue mode restores an active New Tab record`);
   await close();
 
   await launch(false);
   const privateTab = await until("Private tab before pin", async () => {
     const ui = await uiTarget();
-    return (await evaluate(ui, "window.__rustChromeState.tabs")).find((tab) => tab.active);
+    return (await evaluate(ui, "window.__rustChromeState?.tabs || []")).find((tab) => tab.active);
   });
   await send({ cmd: "tabpin", id: privateTab.id, allow: true });
   await close();

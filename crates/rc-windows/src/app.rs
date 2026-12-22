@@ -1986,7 +1986,10 @@ impl App {
             }
             t.navigation_id = Some(navigation_id);
             t.loading = true;
-            if !uri.is_empty() && uri != "about:blank" {
+            if !uri.is_empty()
+                && uri != "about:blank"
+                && !(t.is_new_tab && uri.starts_with("data:"))
+            {
                 t.wants = Some(uri.clone());
                 t.url = uri;
                 t.is_new_tab = false;
@@ -1998,7 +2001,7 @@ impl App {
 
     fn on_source(&mut self, id: u64, uri: String) {
         if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-            if uri != "about:blank" {
+            if uri != "about:blank" && !(t.is_new_tab && uri.starts_with("data:")) {
                 t.url = uri;
                 t.is_new_tab = false;
             }
@@ -2746,16 +2749,25 @@ impl App {
                     app.push_state();
                 }
                 Err(error) => {
-                    let managed = prepared_result.path.clone();
-                    let install_root = rc_core::data_dir().join("extensions").join("installed");
-                    if managed.parent() == Some(install_root.as_path()) {
-                        let _ = std::fs::remove_dir_all(managed);
+                    if prepared_result.created {
+                        let managed = prepared_result.path.clone();
+                        let install_root = rc_core::data_dir().join("extensions").join("installed");
+                        if managed.parent() == Some(install_root.as_path()) {
+                            let _ = std::fs::remove_dir_all(managed);
+                        }
                     }
                     app.notice = Some(error);
                     app.push_state();
                 }
             });
         }) {
+            if prepared.created {
+                let managed = prepared.path.clone();
+                let install_root = rc_core::data_dir().join("extensions").join("installed");
+                if managed.parent() == Some(install_root.as_path()) {
+                    let _ = std::fs::remove_dir_all(managed);
+                }
+            }
             self.notice = Some(error);
             self.push_state();
         }
@@ -3329,9 +3341,12 @@ impl App {
         let tab_records: Vec<features::SessionTab> = self
             .tabs
             .iter()
-            .filter(|tab| !tab.url.is_empty())
             .map(|tab| features::SessionTab {
-                url: tab.url.clone(),
+                url: if tab.is_new_tab {
+                    String::new()
+                } else {
+                    tab.url.clone()
+                },
                 title: tab.title.clone(),
                 pinned: tab.pinned,
                 muted: tab.muted,

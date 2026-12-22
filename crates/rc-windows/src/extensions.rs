@@ -73,6 +73,7 @@ pub struct PreparedExtension {
     pub path: PathBuf,
     pub options_page: Option<String>,
     pub action_page: Option<String>,
+    pub created: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -212,6 +213,7 @@ pub fn prepare_install(source: &Path) -> Result<PreparedExtension, String> {
                 options_page: manifest_path_value(&manifest, "options_page")
                     .or_else(|| nested_manifest_path(&manifest, "options_ui", "page")),
                 action_page: nested_manifest_path(&manifest, "action", "default_popup"),
+                created: false,
             });
         }
         return Err("An extension with this managed path is already installed".into());
@@ -228,6 +230,7 @@ pub fn prepare_install(source: &Path) -> Result<PreparedExtension, String> {
         options_page: manifest_path_value(&manifest, "options_page")
             .or_else(|| nested_manifest_path(&manifest, "options_ui", "page")),
         action_page: nested_manifest_path(&manifest, "action", "default_popup"),
+        created: true,
     })
 }
 

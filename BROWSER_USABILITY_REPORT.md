@@ -183,9 +183,9 @@ claiming a universal improvement.
 
 - `target/release/rustchrome.exe`
 - File version: `0.2.5.0`
-- Size: 1,948,160 bytes
+- Size: 1,949,696 bytes
 - SHA-256:
-  `A1C03DB4816801CDC2C72DCCD4A47259339ED6BA750DBF479B9823D91A8CD4A5`
+  `A6E95513DB101A2E54194782A245FAC6468A6DC3265D1FC9959EB75213A6BF4F`
 
 ## Commits
 
