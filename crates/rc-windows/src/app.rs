@@ -5,6 +5,7 @@
 //! anyway. Handlers capture a tab id, never `self`.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rc_core::dashboard::{Dashboard, Row};
-use rc_core::features::{self, SessionState};
+use rc_core::features::{self, PermissionAction, SessionState};
 use rc_core::privacy::SessionSeed;
 use rc_core::store::{self, Bookmark, Prefs};
 use serde_json::{json, Value};
@@ -20,7 +21,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, ClearBrowsingDataCompletedHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler,
-    HistoryChangedEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    FrameCreatedEventHandler, FramePermissionRequestedEventHandler, HistoryChangedEventHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
     SourceChangedEventHandler, WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
 };
@@ -29,7 +31,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::{chrome, diagnostics, downloads, pages, privacy, webview, window};
+use crate::{chrome, diagnostics, downloads, pages, permissions, privacy, webview, window};
 
 /// Process start, for the startup measurement.
 pub static STARTUP: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -102,6 +104,40 @@ struct PopupRequest {
     completed: Cell<bool>,
 }
 
+struct PermissionRequest {
+    id: u64,
+    tab_id: u64,
+    kind: COREWEBVIEW2_PERMISSION_KIND,
+    origin: String,
+    args: ICoreWebView2PermissionRequestedEventArgs,
+    deferral: ICoreWebView2Deferral,
+    completed: Cell<bool>,
+}
+
+impl PermissionRequest {
+    fn finish(&self, state: COREWEBVIEW2_PERMISSION_STATE, save_in_profile: bool) {
+        if self.completed.replace(true) {
+            return;
+        }
+        unsafe {
+            if let Ok(args3) = self
+                .args
+                .cast::<ICoreWebView2PermissionRequestedEventArgs3>()
+            {
+                let _ = args3.SetSavesInProfile(save_in_profile);
+            }
+            let _ = self.args.SetState(state);
+            let _ = self.deferral.Complete();
+        }
+    }
+}
+
+impl Drop for PermissionRequest {
+    fn drop(&mut self) {
+        self.finish(COREWEBVIEW2_PERMISSION_STATE_DENY, false);
+    }
+}
+
 impl PopupRequest {
     fn new(
         args: ICoreWebView2NewWindowRequestedEventArgs,
@@ -172,6 +208,11 @@ pub struct App {
     pub compat_results: Vec<Value>,
     state_flush_pending: Cell<bool>,
     session_flush_pending: Cell<bool>,
+    pending_permissions: Vec<PermissionRequest>,
+    permission_settings: Vec<permissions::StoredPermission>,
+    next_permission_id: u64,
+    permission_profiles_synced: HashSet<String>,
+    permission_origins_synced: HashSet<String>,
 }
 
 impl App {
@@ -231,6 +272,11 @@ impl App {
             compat_results: Vec::new(),
             state_flush_pending: Cell::new(false),
             session_flush_pending: Cell::new(false),
+            pending_permissions: Vec::new(),
+            permission_settings: Vec::new(),
+            next_permission_id: 1,
+            permission_profiles_synced: HashSet::new(),
+            permission_origins_synced: HashSet::new(),
         }
     }
 
@@ -391,7 +437,7 @@ impl App {
 
             // Belt and braces: deny everything the UI asks for.
             let mut token = 0i64;
-            let h = PermissionRequestedEventHandler::create(Box::new(|_s, args| {
+            let h = PermissionRequestedEventHandler::create(Box::new(move |_s, args| {
                 if let Some(args) = args {
                     let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
                 }
@@ -539,6 +585,7 @@ impl App {
                 self.wire_events(&created.webview, &created.controller, id);
                 self.tabs[idx].controller = Some(created.controller);
                 self.tabs[idx].webview = Some(created.webview);
+                self.sync_permission_profile(id);
                 self.reinstall_scripts(idx);
 
                 if self.tabs[idx].opener_id.is_some() {
@@ -817,9 +864,8 @@ impl App {
             let mut t = 0i64;
             let _ = wv.add_WindowCloseRequested(&h, &mut t);
 
-            // -- permissions: deny everything, like the Linux build
-            // Deny unless the user has an explicit per-site allow rule.
-            let h = PermissionRequestedEventHandler::create(Box::new(|_s, args| {
+            // -- permissions: site policy decides; Ask is deferred for the UI.
+            let h = PermissionRequestedEventHandler::create(Box::new(move |_s, args| {
                 if let Some(args) = args {
                     let mut p = PWSTR::null();
                     let uri = if args.Uri(&mut p).is_ok() {
@@ -829,20 +875,78 @@ impl App {
                     };
                     let mut kind = COREWEBVIEW2_PERMISSION_KIND(0);
                     let _ = args.PermissionKind(&mut kind);
-                    let allow = with_app_value(|a| {
-                        features::site_decision(&a.sites, &uri, permission_name(kind)) == Some(true)
-                    })
-                    .unwrap_or(false);
-                    let _ = args.SetState(if allow {
-                        COREWEBVIEW2_PERMISSION_STATE_ALLOW
-                    } else {
-                        COREWEBVIEW2_PERMISSION_STATE_DENY
+                    let deferral = match args.GetDeferral() {
+                        Ok(deferral) => deferral,
+                        Err(_) => {
+                            let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                            return Ok(());
+                        }
+                    };
+                    if let Ok(args2) = args.cast::<ICoreWebView2PermissionRequestedEventArgs2>() {
+                        let _ = args2.SetHandled(true);
+                    }
+                    with_app(move |a| {
+                        a.on_permission_requested(id, uri, kind, args, deferral);
                     });
                 }
                 Ok(())
             }));
             let mut t = 0i64;
             let _ = wv.add_PermissionRequested(&h, &mut t);
+
+            // Frame-specific permission events must be owned as well. Marking
+            // them handled prevents a second top-level prompt for the same
+            // embedded-frame request.
+            if let Ok(wv4) = wv.cast::<ICoreWebView2_4>() {
+                let h = FrameCreatedEventHandler::create(Box::new(move |_s, args| {
+                    let Some(args) = args else {
+                        return Ok(());
+                    };
+                    let Ok(frame) = args.Frame() else {
+                        return Ok(());
+                    };
+                    if let Ok(frame3) = frame.cast::<ICoreWebView2Frame3>() {
+                        let h = FramePermissionRequestedEventHandler::create(Box::new(
+                            move |_frame, args| {
+                                let Some(args) = args else {
+                                    return Ok(());
+                                };
+                                let mut p = PWSTR::null();
+                                let uri = if args.Uri(&mut p).is_ok() {
+                                    webview::take(p)
+                                } else {
+                                    String::new()
+                                };
+                                let mut kind = COREWEBVIEW2_PERMISSION_KIND(0);
+                                let _ = args.PermissionKind(&mut kind);
+                                let deferral = match args.GetDeferral() {
+                                    Ok(deferral) => deferral,
+                                    Err(_) => {
+                                        let _ = args.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY);
+                                        return Ok(());
+                                    }
+                                };
+                                let _ = args.SetHandled(true);
+                                let Ok(base) =
+                                    args.cast::<ICoreWebView2PermissionRequestedEventArgs>()
+                                else {
+                                    let _ = deferral.Complete();
+                                    return Ok(());
+                                };
+                                with_app(move |a| {
+                                    a.on_permission_requested(id, uri, kind, base, deferral);
+                                });
+                                Ok(())
+                            },
+                        ));
+                        let mut token = 0;
+                        let _ = frame3.add_PermissionRequested(&h, &mut token);
+                    }
+                    Ok(())
+                }));
+                let mut token = 0;
+                let _ = wv4.add_FrameCreated(&h, &mut token);
+            }
 
             // -- downloads
             let h = DownloadStartingEventHandler::create(Box::new(move |_s, args| {
@@ -892,6 +996,302 @@ impl App {
             }));
             let mut t = 0i64;
             let _ = ctrl.add_AcceleratorKeyPressed(&h, &mut t);
+        }
+    }
+
+    fn on_permission_requested(
+        &mut self,
+        tab_id: u64,
+        uri: String,
+        kind: COREWEBVIEW2_PERMISSION_KIND,
+        args: ICoreWebView2PermissionRequestedEventArgs,
+        deferral: ICoreWebView2Deferral,
+    ) {
+        let origin = features::origin_of(&uri).unwrap_or(uri);
+        let action = features::site_policy_for(
+            &self.sites,
+            &origin,
+            permissions::name(kind),
+            if self.prefs.keep_session {
+                "standard"
+            } else {
+                "private"
+            },
+        )
+        .unwrap_or(PermissionAction::Ask);
+        let request = PermissionRequest {
+            id: self.next_permission_id,
+            tab_id,
+            kind,
+            origin: origin.clone(),
+            args,
+            deferral,
+            completed: Cell::new(false),
+        };
+        self.next_permission_id += 1;
+        match action {
+            PermissionAction::Allow => {
+                request.finish(COREWEBVIEW2_PERMISSION_STATE_ALLOW, true);
+                self.set_profile_permission(
+                    tab_id,
+                    kind,
+                    &origin,
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                );
+            }
+            PermissionAction::Block => {
+                request.finish(COREWEBVIEW2_PERMISSION_STATE_DENY, true);
+                self.set_profile_permission(
+                    tab_id,
+                    kind,
+                    &origin,
+                    COREWEBVIEW2_PERMISSION_STATE_DENY,
+                );
+            }
+            PermissionAction::Ask => {
+                self.pending_permissions.push(request);
+                self.notice = Some(format!("{} requested by {origin}", permissions::name(kind)));
+                self.push_state();
+            }
+        }
+    }
+
+    fn resolve_permission(&mut self, id: u64, action: &str) {
+        let Some(index) = self
+            .pending_permissions
+            .iter()
+            .position(|request| request.id == id)
+        else {
+            return;
+        };
+        let request = self.pending_permissions.remove(index);
+        match action {
+            "allow_once" => request.finish(COREWEBVIEW2_PERMISSION_STATE_ALLOW, false),
+            "allow" => {
+                self.upsert_site_permission(
+                    &request.origin,
+                    permissions::name(request.kind),
+                    PermissionAction::Allow,
+                );
+                request.finish(COREWEBVIEW2_PERMISSION_STATE_ALLOW, true);
+                self.set_profile_permission(
+                    request.tab_id,
+                    request.kind,
+                    &request.origin,
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                );
+            }
+            "block" => {
+                self.upsert_site_permission(
+                    &request.origin,
+                    permissions::name(request.kind),
+                    PermissionAction::Block,
+                );
+                request.finish(COREWEBVIEW2_PERMISSION_STATE_DENY, true);
+                self.set_profile_permission(
+                    request.tab_id,
+                    request.kind,
+                    &request.origin,
+                    COREWEBVIEW2_PERMISSION_STATE_DENY,
+                );
+            }
+            _ => request.finish(COREWEBVIEW2_PERMISSION_STATE_DENY, false),
+        }
+        self.push_state();
+    }
+
+    fn upsert_site_permission(
+        &mut self,
+        scope: &str,
+        kind: &str,
+        action: PermissionAction,
+    ) -> bool {
+        let Some(scope) = features::normalize_site_scope(scope) else {
+            self.notice = Some("Permission rule needs a valid host or origin".into());
+            return false;
+        };
+        self.sites
+            .retain(|rule| !(rule.host == scope && rule.kind == kind));
+        self.sites.push(features::SiteRule {
+            host: scope,
+            kind: kind.to_string(),
+            action: Some(action.clone()),
+            allow: action == PermissionAction::Allow,
+            session: Some(
+                if self.prefs.keep_session {
+                    "standard"
+                } else {
+                    "private"
+                }
+                .into(),
+            ),
+        });
+        if let Err(error) = features::save_sites(&self.sites) {
+            self.notice = Some(format!("Save permission rule failed: {error}"));
+            return false;
+        }
+        self.permission_origins_synced.clear();
+        true
+    }
+
+    fn reset_site_permission(&mut self, scope: &str, kind: &str) {
+        let Some(scope) = features::normalize_site_scope(scope) else {
+            self.notice = Some("Permission rule needs a valid host or origin".into());
+            self.push_state();
+            return;
+        };
+        if !self.upsert_site_permission(&scope, kind, PermissionAction::Ask) {
+            return;
+        }
+        self.permission_origins_synced.clear();
+        if let Some(permission_kind) = permissions::kind(kind) {
+            self.set_profile_permission(
+                self.active_id.unwrap_or(0),
+                permission_kind,
+                &scope,
+                COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+            );
+        }
+        self.push_state();
+    }
+
+    fn sync_permission_origin(&mut self) {
+        let Some(tab) = self.tabs.get(self.active_index()) else {
+            return;
+        };
+        let Some(origin) = features::origin_of(&tab.url) else {
+            return;
+        };
+        let Some(profile) = tab
+            .webview
+            .as_ref()
+            .and_then(webview::ControllerProfile::from_webview)
+        else {
+            return;
+        };
+        let key = format!(
+            "{}:{}:{}",
+            profile.in_private,
+            profile.name.as_deref().unwrap_or("default"),
+            origin
+        );
+        if !self.permission_origins_synced.insert(key) {
+            return;
+        }
+        let tab_id = tab.id;
+        let rules = self.sites.clone();
+        let session = if self.prefs.keep_session {
+            "standard"
+        } else {
+            "private"
+        };
+        for permission in permissions::MANAGED_KINDS {
+            let Some(kind) = permissions::kind(permission) else {
+                continue;
+            };
+            let action = features::site_policy_for(&rules, &origin, permission, session)
+                .unwrap_or(PermissionAction::Ask);
+            let (state, _) = permissions::state_for_action(action);
+            self.set_profile_permission(tab_id, kind, &origin, state);
+        }
+    }
+
+    fn set_profile_permission(
+        &self,
+        tab_id: u64,
+        kind: COREWEBVIEW2_PERMISSION_KIND,
+        origin: &str,
+        state: COREWEBVIEW2_PERMISSION_STATE,
+    ) {
+        let Some(webview) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| tab.webview.clone())
+            .or_else(|| {
+                self.tabs
+                    .get(self.active_index())
+                    .and_then(|tab| tab.webview.clone())
+            })
+        else {
+            return;
+        };
+        let Ok(profile) = permissions::profile_for_webview(&webview) else {
+            return;
+        };
+        let result = permissions::set_profile_state(&profile, kind, origin, state, move |result| {
+            with_app(move |app| {
+                if let Err(error) = result {
+                    diagnostics::event("permission_sync_failed", Some(tab_id), None, None);
+                    app.notice = Some(error);
+                }
+                app.push_state();
+            });
+        });
+        if result.is_err() {
+            diagnostics::event("permission_sync_failed", Some(tab_id), None, None);
+        }
+    }
+
+    fn sync_permission_profile(&mut self, tab_id: u64) {
+        let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
+            return;
+        };
+        let Some(webview) = tab.webview.as_ref() else {
+            return;
+        };
+        let key = format!(
+            "{}:{}",
+            tab.profile.in_private,
+            tab.profile.name.as_deref().unwrap_or("default")
+        );
+        if !self.permission_profiles_synced.insert(key) {
+            self.sync_permission_origin();
+            return;
+        }
+        let Ok(profile) = permissions::profile_for_webview(webview) else {
+            return;
+        };
+        let reconcile_profile = profile.clone();
+        let rules = self.sites.clone();
+        let session = if self.prefs.keep_session {
+            "standard"
+        } else {
+            "private"
+        };
+        let result = permissions::get_non_default(&profile, move |result| {
+            let reconcile_profile = reconcile_profile.clone();
+            let rules = rules.clone();
+            with_app(move |app| {
+                let settings = match result {
+                    Ok(settings) => settings,
+                    Err(error) => {
+                        app.notice = Some(error);
+                        return;
+                    }
+                };
+                app.permission_settings = settings.clone();
+                if let Err(error) = permissions::reconcile_profile(
+                    &reconcile_profile,
+                    &settings,
+                    &rules,
+                    session,
+                    move |result| {
+                        with_app(move |app| {
+                            if let Err(error) = result {
+                                app.notice = Some(error);
+                            }
+                            app.push_state();
+                        });
+                    },
+                ) {
+                    app.notice = Some(error);
+                }
+                app.push_state();
+            });
+        });
+        if let Err(error) = result {
+            self.notice = Some(error);
         }
     }
 
@@ -1227,6 +1627,7 @@ impl App {
                 t.is_new_tab = false;
             }
         }
+        self.sync_permission_origin();
         self.push_state();
     }
 
@@ -1442,6 +1843,8 @@ impl App {
         let Some(idx) = self.tabs.iter().position(|t| t.id == id) else {
             return;
         };
+        self.pending_permissions
+            .retain(|request| request.tab_id != id);
         let closing_active = self.active_id == Some(id);
         let tab = self.tabs.remove(idx);
         if !tab.url.is_empty() {
@@ -1844,30 +2247,19 @@ impl App {
     }
 
     fn add_site_rule(&mut self, host: &str, kind: &str, allow: bool) {
-        let host = host.trim().to_ascii_lowercase();
-        let host = features::host_of(&format!("https://{host}")).unwrap_or(host);
-        if host.is_empty() {
-            self.notice = Some("Site rule needs a host name".into());
-            self.push_state();
-            return;
+        let action = if allow {
+            PermissionAction::Allow
+        } else {
+            PermissionAction::Block
+        };
+        if self.upsert_site_permission(host, kind, action) {
+            self.notice = Some(format!(
+                "{} {} for {host}",
+                if allow { "Allowed" } else { "Denied" },
+                kind
+            ));
+            self.sync_permission_origin();
         }
-        self.sites.retain(|r| !(r.host == host && r.kind == kind));
-        self.sites.push(features::SiteRule {
-            host: host.clone(),
-            kind: kind.to_string(),
-            action: Some(if allow {
-                features::PermissionAction::Allow
-            } else {
-                features::PermissionAction::Block
-            }),
-            allow,
-        });
-        let _ = features::save_sites(&self.sites);
-        self.notice = Some(format!(
-            "{} {} for {host}",
-            if allow { "Allowed" } else { "Denied" },
-            kind
-        ));
         self.push_state();
     }
 
@@ -2026,7 +2418,20 @@ impl App {
             .sites
             .iter()
             .enumerate()
-            .map(|(i, r)| json!({ "index": i, "host": r.host, "kind": r.kind, "allow": r.allow }))
+            .map(|(i, r)| {
+                json!({
+                    "index": i,
+                    "host": r.host,
+                    "kind": r.kind,
+                    "allow": r.permission_action() == PermissionAction::Allow,
+                    "action": match r.permission_action() {
+                        PermissionAction::Ask => "ask",
+                        PermissionAction::Allow => "allow",
+                        PermissionAction::Block => "block",
+                    },
+                    "session": r.session.as_deref().unwrap_or("standard"),
+                })
+            })
             .collect();
 
         let engine_label = rc_core::SEARCH_ENGINES
@@ -2034,6 +2439,7 @@ impl App {
             .find(|e| e.0 == self.prefs.engine)
             .map(|e| e.1)
             .unwrap_or("Google");
+        let site = self.site_snapshot(&url);
 
         json!({
             "tabs": tabs,
@@ -2067,6 +2473,25 @@ impl App {
             "closed": closed,
             "tabsearch": { "open": self.tab_search_open, "query": self.tab_search_query, "hits": hits },
             "site_rules": site_rules,
+            "site": site,
+            "pending_permissions": self.pending_permissions
+                .iter()
+                .map(|request| json!({
+                    "id": request.id,
+                    "tab_id": request.tab_id,
+                    "origin": request.origin,
+                    "kind": permissions::name(request.kind),
+                    "state": "ask",
+                }))
+                .collect::<Vec<_>>(),
+            "permission_settings": self.permission_settings
+                .iter()
+                .map(|setting| json!({
+                    "origin": setting.origin,
+                    "kind": permissions::name(setting.kind),
+                    "state": permissions::state_name(setting.state),
+                }))
+                .collect::<Vec<_>>(),
             "custom_engines": custom,
             "notice": self.notice,
             "downloads_dir": downloads::downloads_dir().to_string_lossy(),
@@ -2079,6 +2504,58 @@ impl App {
                     "domains": policy.domains,
                 }))
                 .collect::<Vec<_>>(),
+        })
+    }
+
+    fn site_snapshot(&self, url: &str) -> Value {
+        let origin = features::origin_of(url);
+        let session = if self.prefs.keep_session {
+            "standard"
+        } else {
+            "private"
+        };
+        let permissions: Vec<Value> = if let Some(origin) = origin.as_deref() {
+            permissions::MANAGED_KINDS
+                .iter()
+                .map(|kind| {
+                    let policy = features::site_policy_for(&self.sites, origin, kind, session)
+                        .unwrap_or(PermissionAction::Ask);
+                    let persisted = self
+                        .permission_settings
+                        .iter()
+                        .find(|setting| {
+                            setting.origin == origin && permissions::name(setting.kind) == *kind
+                        })
+                        .map(|setting| permissions::state_name(setting.state).to_string())
+                        .unwrap_or_else(|| "ask".into());
+                    json!({
+                        "kind": kind,
+                        "policy": match policy {
+                            PermissionAction::Ask => "ask",
+                            PermissionAction::Allow => "allow",
+                            PermissionAction::Block => "block",
+                        },
+                        "state": persisted,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let display = origin
+            .as_deref()
+            .unwrap_or(if url.is_empty() { "RustChrome" } else { url });
+        json!({
+            "origin": origin,
+            "display": display,
+            "security": if url.starts_with("https://") {
+                "Secure HTTPS · certificate validated by WebView2"
+            } else if url.starts_with("http://") {
+                "Not secure · HTTP"
+            } else {
+                "RustChrome page"
+            },
+            "permissions": permissions,
         })
     }
 
@@ -2159,8 +2636,43 @@ impl App {
                 if let Some(i) = msg.index {
                     self.sites.remove(i);
                     let _ = features::save_sites(&self.sites);
+                    self.permission_origins_synced.clear();
+                    self.permission_profiles_synced.clear();
+                    if let Some(id) = self.active_id {
+                        self.sync_permission_profile(id);
+                    }
+                    self.sync_permission_origin();
                     self.push_state();
                 }
+            }
+            "permissionresolve" => {
+                let id = msg.id.unwrap_or(0);
+                let action = msg.action.unwrap_or_else(|| "deny".into());
+                self.resolve_permission(id, &action);
+            }
+            "permissionreset" => {
+                let origin = msg.origin.unwrap_or_default();
+                let kind = msg.kind.unwrap_or_default();
+                self.reset_site_permission(&origin, &kind);
+            }
+            "permissionpolicy" => {
+                let origin = msg.origin.unwrap_or_default();
+                let kind = msg.kind.unwrap_or_default();
+                let action = msg.action.unwrap_or_else(|| "ask".into());
+                match action.as_str() {
+                    "allow" => {
+                        if self.upsert_site_permission(&origin, &kind, PermissionAction::Allow) {
+                            self.sync_permission_origin();
+                        }
+                    }
+                    "block" => {
+                        if self.upsert_site_permission(&origin, &kind, PermissionAction::Block) {
+                            self.sync_permission_origin();
+                        }
+                    }
+                    _ => self.reset_site_permission(&origin, &kind),
+                }
+                self.push_state();
             }
             "canceldownload" => {
                 if let Some(id) = msg.id {
@@ -2717,24 +3229,6 @@ fn with_app_value<T, F: FnOnce(&mut App) -> T>(f: F) -> Option<T> {
     let mut out = None;
     with_app(|a| out = Some(f(a)));
     out
-}
-
-/// Permission kinds as stable names, used by the per-site rules.
-fn permission_name(kind: COREWEBVIEW2_PERMISSION_KIND) -> &'static str {
-    match kind.0 {
-        1 => "microphone",
-        2 => "camera",
-        3 => "geolocation",
-        4 => "notifications",
-        5 => "sensors",
-        6 => "clipboard",
-        7 => "downloads",
-        8 => "files",
-        9 => "autoplay",
-        10 => "midi",
-        11 => "windows",
-        _ => "unknown",
-    }
 }
 
 fn web_error_message(status: i32) -> &'static str {

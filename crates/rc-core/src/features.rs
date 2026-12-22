@@ -413,6 +413,9 @@ pub struct SiteRule {
     pub action: Option<PermissionAction>,
     #[serde(default)]
     pub allow: bool,
+    /// `standard` or `private`. Missing legacy values migrate to Standard.
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 pub fn sites_path() -> PathBuf {
@@ -432,6 +435,9 @@ pub fn load_sites() -> Vec<SiteRule> {
             } else {
                 PermissionAction::Block
             });
+        }
+        if rule.session.is_none() {
+            rule.session = Some("standard".into());
         }
     }
     rules
@@ -567,9 +573,22 @@ impl SiteRule {
 }
 
 pub fn site_policy(rules: &[SiteRule], url: &str, kind: &str) -> Option<PermissionAction> {
+    site_policy_for(rules, url, kind, "standard")
+}
+
+pub fn site_policy_for(
+    rules: &[SiteRule],
+    url: &str,
+    kind: &str,
+    session: &str,
+) -> Option<PermissionAction> {
     rules
         .iter()
-        .filter(|r| r.kind == kind && host_matches(&r.host, url))
+        .filter(|r| {
+            r.kind == kind
+                && r.session.as_deref().unwrap_or("standard") == session
+                && host_matches(&r.host, url)
+        })
         .max_by_key(|r| r.host.len())
         .map(SiteRule::permission_action)
 }
@@ -577,6 +596,14 @@ pub fn site_policy(rules: &[SiteRule], url: &str, kind: &str) -> Option<Permissi
 /// `Some(true)` allow, `Some(false)` deny, `None` no rule (caller decides).
 pub fn site_decision(rules: &[SiteRule], url: &str, kind: &str) -> Option<bool> {
     match site_policy(rules, url, kind)? {
+        PermissionAction::Allow => Some(true),
+        PermissionAction::Block => Some(false),
+        PermissionAction::Ask => None,
+    }
+}
+
+pub fn site_decision_for(rules: &[SiteRule], url: &str, kind: &str, session: &str) -> Option<bool> {
+    match site_policy_for(rules, url, kind, session)? {
         PermissionAction::Allow => Some(true),
         PermissionAction::Block => Some(false),
         PermissionAction::Ask => None,
@@ -821,12 +848,14 @@ mod tests {
                 kind: "camera".into(),
                 action: None,
                 allow: true,
+                session: None,
             },
             SiteRule {
                 host: "meet.example.com".into(),
                 kind: "camera".into(),
                 action: None,
                 allow: false,
+                session: None,
             },
         ];
         assert_eq!(
@@ -878,18 +907,21 @@ mod tests {
                 kind: "microphone".into(),
                 action: Some(PermissionAction::Allow),
                 allow: true,
+                session: Some("standard".into()),
             },
             SiteRule {
                 host: "https://example.test:8443".into(),
                 kind: "microphone".into(),
                 action: Some(PermissionAction::Block),
                 allow: false,
+                session: Some("standard".into()),
             },
             SiteRule {
                 host: "ask.example.test".into(),
                 kind: "camera".into(),
                 action: Some(PermissionAction::Ask),
                 allow: false,
+                session: Some("standard".into()),
             },
         ];
         assert_eq!(
@@ -907,6 +939,34 @@ mod tests {
         assert_eq!(
             site_decision(&rules, "https://ask.example.test", "camera"),
             None
+        );
+    }
+
+    #[test]
+    fn standard_and_private_permission_rules_are_isolated() {
+        let rules = vec![
+            SiteRule {
+                host: "example.test".into(),
+                kind: "microphone".into(),
+                action: Some(PermissionAction::Allow),
+                allow: true,
+                session: Some("standard".into()),
+            },
+            SiteRule {
+                host: "example.test".into(),
+                kind: "microphone".into(),
+                action: Some(PermissionAction::Block),
+                allow: false,
+                session: Some("private".into()),
+            },
+        ];
+        assert_eq!(
+            site_policy_for(&rules, "https://example.test/", "microphone", "standard"),
+            Some(PermissionAction::Allow)
+        );
+        assert_eq!(
+            site_policy_for(&rules, "https://example.test/", "microphone", "private"),
+            Some(PermissionAction::Block)
         );
     }
 

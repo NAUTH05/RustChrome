@@ -12,6 +12,7 @@ mod chrome;
 mod diagnostics;
 mod downloads;
 mod pages;
+mod permissions;
 mod privacy;
 mod webview;
 mod window;

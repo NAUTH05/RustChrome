@@ -1216,9 +1216,17 @@ impl App {
             // default; only an explicit user allow-rule grants the request.
             let kind = permission_kind_for(req);
             let uri = v.uri().map(|u| u.to_string()).unwrap_or_default();
-            let allow =
-                rc_core::features::site_decision(&rc_core::features::load_sites(), &uri, kind)
-                    == Some(true);
+            let session = if rc_core::store::Prefs::load().keep_session {
+                "standard"
+            } else {
+                "private"
+            };
+            let allow = rc_core::features::site_decision_for(
+                &rc_core::features::load_sites(),
+                &uri,
+                kind,
+                session,
+            ) == Some(true);
             if allow {
                 req.allow();
             } else {

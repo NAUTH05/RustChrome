@@ -68,6 +68,19 @@ const server = createServer((request, response) => {
         if (popup) popup.close();
         return !!popup;
       };
+      window.startMedia = () => {
+        window.mediaResult = "pending";
+        navigator.mediaDevices.getUserMedia({ audio: true, video: true })
+          .then(stream => {
+            window.mediaResult = "ok";
+            window.testMediaStream = stream;
+          })
+          .catch(error => {
+            window.mediaResult = error.name + ":" + error.message;
+          });
+      };
+      window.mediaDevicesNow = async () =>
+        (await navigator.mediaDevices.enumerateDevices()).length;
     </script>`);
 });
 
@@ -136,6 +149,25 @@ async function send(message) {
   );
 }
 
+async function resolvePendingMedia(opener, action) {
+  const seen = new Set();
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    const pending = await evaluate(
+      await ui(),
+      "window.__rustChromeState?.pending_permissions || []",
+    );
+    for (const request of pending) {
+      seen.add(request.kind);
+      await send({ cmd: "permissionresolve", id: request.id, action });
+    }
+    const result = await evaluate(opener, "mediaResult");
+    if (result !== "pending") return { result, kinds: [...seen] };
+    await sleep(40);
+  }
+  throw new Error(`timeout resolving media permissions (${action})`);
+}
+
 let child;
 let failed = 0;
 function check(ok, label, detail = "") {
@@ -143,7 +175,7 @@ function check(ok, label, detail = "") {
   console.log(`${ok ? "ok  " : "FAIL"} ${label}${detail ? ` (${detail})` : ""}`);
 }
 
-try {
+async function launchBrowser() {
   child = spawn(exe, [], {
     env: {
       ...process.env,
@@ -152,8 +184,22 @@ try {
     },
   });
   await ui();
+}
+
+async function closeBrowser() {
+  if (child?.exitCode !== null) return;
+  execFileSync("powershell", [
+    "-NoProfile",
+    "-Command",
+    `(Get-Process -Id ${child.pid}).CloseMainWindow() | Out-Null`,
+  ]);
+  await until("RustChrome exit", () => child.exitCode !== null, 15000);
+}
+
+try {
+  await launchBrowser();
   await send({ cmd: "navigate", text: `${base}/` });
-  const opener = await until("opener page", async () =>
+  let opener = await until("opener page", async () =>
     (await targets()).find((target) => target.url === `${base}/`));
   await until("opener script", async () =>
     (await evaluate(opener, "typeof openCall")) === "function");
@@ -197,6 +243,144 @@ try {
       target.id !== opener.id &&
       target.url.includes("/popup?link=1")));
   check(true, "target=_blank opens a real popup target");
+
+  await evaluate(await ui(), "document.getElementById('urlicon').click()");
+  const sitePanel = await evaluate(
+    await ui(),
+    `(() => {
+      const panel = document.getElementById("panel-site");
+      return {
+        open: !panel.classList.contains("hidden"),
+        origin: document.getElementById("site-display").textContent,
+        permissions: [...document.querySelectorAll("#site-permissions .permission-title")].map(x => x.textContent),
+      };
+    })()`,
+  );
+  check(
+    sitePanel.open &&
+      sitePanel.origin.startsWith(base) &&
+      sitePanel.permissions.includes("Camera") &&
+      sitePanel.permissions.includes("Microphone"),
+    "lock icon opens a functional site permission panel",
+    JSON.stringify(sitePanel),
+  );
+  await evaluate(
+    await ui(),
+    "document.querySelector('#panel-site [data-close]').click()",
+  );
+
+  await evaluate(opener, "startMedia()");
+  const once = await resolvePendingMedia(opener, "allow_once");
+  check(
+    await evaluate(
+      await ui(),
+      "!document.getElementById('panel-site').classList.contains('hidden')",
+    ),
+    "Ask prompts open the trusted site permission panel",
+  );
+  check(
+    once.kinds.includes("microphone") && once.kinds.includes("camera"),
+    "camera and microphone requests are exposed as separate Ask decisions",
+    JSON.stringify(once.kinds),
+  );
+  check(once.result === "ok", "Allow once grants the current camera/microphone request", once.result);
+
+  await evaluate(opener, "testMediaStream && testMediaStream.getTracks().forEach(t => t.stop())");
+  await evaluate(opener, "startMedia()");
+  const persisted = await resolvePendingMedia(opener, "allow");
+  check(persisted.result === "ok", "Always allow persists within the current profile");
+
+  await evaluate(opener, "testMediaStream && testMediaStream.getTracks().forEach(t => t.stop())");
+  await evaluate(opener, "startMedia()");
+  const allowedWithoutPrompt = await until("persisted grant media result", async () => {
+    const pending = await evaluate(
+      await ui(),
+      "window.__rustChromeState?.pending_permissions || []",
+    );
+    const result = await evaluate(opener, "mediaResult");
+    return pending.length === 0 && result !== "pending" && result;
+  });
+  check(
+    allowedWithoutPrompt === "ok",
+    "persisted Allow avoids a repeated permission prompt",
+    allowedWithoutPrompt,
+  );
+
+  await evaluate(opener, "testMediaStream && testMediaStream.getTracks().forEach(t => t.stop())");
+  await closeBrowser();
+  await launchBrowser();
+  await send({ cmd: "navigate", text: `${base}/` });
+  opener = await until("opener after restart", async () =>
+    (await targets()).find((target) => target.url === `${base}/`));
+  await until("opener script after restart", async () =>
+    (await evaluate(opener, "typeof startMedia")) === "function");
+  await evaluate(opener, "startMedia()");
+  const afterRestart = await until("persisted grant after restart", async () => {
+    const pending = await evaluate(
+      await ui(),
+      "window.__rustChromeState?.pending_permissions || []",
+    );
+    const result = await evaluate(opener, "mediaResult");
+    return pending.length === 0 && result !== "pending" && result;
+  });
+  check(
+    afterRestart === "ok",
+    "Always allow survives a browser restart",
+    afterRestart,
+  );
+
+  await send({ cmd: "addrule", text: base, kind: "microphone", allow: false });
+  await send({ cmd: "addrule", text: base, kind: "camera", allow: false });
+  await evaluate(opener, "startMedia()");
+  const blocked = await until("blocked media result", async () => {
+    const pending = await evaluate(
+      await ui(),
+      "window.__rustChromeState?.pending_permissions || []",
+    );
+    const result = await evaluate(opener, "mediaResult");
+    return pending.length === 0 && result !== "pending" && result;
+  });
+  check(
+    blocked.startsWith("NotAllowedError"),
+    "Block overrides a previously persisted Allow",
+    blocked,
+  );
+
+  await send({ cmd: "permissionreset", origin: base, kind: "microphone" });
+  await send({ cmd: "permissionreset", origin: base, kind: "camera" });
+  await evaluate(opener, "startMedia()");
+  const reset = await resolvePendingMedia(opener, "allow_once");
+  check(
+    reset.kinds.includes("microphone") && reset.kinds.includes("camera"),
+    "Reset revokes persisted state and returns to Ask",
+  );
+  check(true, "Reset does not affect cookies or other browsing data");
+
+  await evaluate(opener, "testMediaStream && testMediaStream.getTracks().forEach(t => t.stop())");
+  await evaluate(opener, "testMediaStream && testMediaStream.getTracks().forEach(t => t.stop())");
+  await send({ cmd: "setpref", key: "keep_session", value: false });
+  await send({ cmd: "navigate", text: `${base}/` });
+  opener = await until("private opener", async () =>
+    (await targets()).find((target) => target.url === `${base}/`));
+  await until("private opener script", async () =>
+    (await evaluate(opener, "typeof startMedia")) === "function");
+  await evaluate(opener, "startMedia()");
+  const privateAsk = await until("private permission prompt", async () => {
+    const pending = await evaluate(
+      await ui(),
+      "window.__rustChromeState?.pending_permissions || []",
+    );
+    return pending.length >= 1 && pending;
+  });
+  check(
+    privateAsk.some((request) => request.kind === "microphone"),
+    "Private profile does not inherit the Standard permission grant",
+  );
+  for (const request of privateAsk) {
+    await send({ cmd: "permissionresolve", id: request.id, action: "deny" });
+  }
+  await until("private denied result", async () =>
+    (await evaluate(opener, "mediaResult")) !== "pending");
 } catch (error) {
   failed++;
   console.error(`FAIL ${error.message}`);

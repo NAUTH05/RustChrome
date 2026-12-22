@@ -95,9 +95,11 @@
   .tb:hover:not(:disabled) { background: var(--btn-hover); color: var(--text); }
   #urlwrap { flex: 1; min-width: 0; margin: 0 6px; position: relative; display: flex; align-items: center; }
   #urlicon {
-    position: absolute; left: 16px; color: var(--btn-fg);
-    display: flex; align-items: center; pointer-events: none;
+    position: absolute; left: 8px; top: 1px; width: 28px; height: 28px;
+    color: var(--btn-fg); display: flex; align-items: center; justify-content: center;
+    border-radius: 999px; z-index: 1; cursor: pointer;
   }
+  #urlicon:hover { background: var(--btn-hover); color: var(--text); }
   #omnibox {
     width: 100%; min-height: 30px; padding: 8px 16px 8px 38px;
     font-size: 14px; font-family: inherit;
@@ -162,6 +164,10 @@
     box-shadow: 0 8px 28px rgba(0,0,0,.35); overflow: hidden;
   }
   #menu { top: 74px; right: 8px; width: 300px; padding: 6px 0; }
+  #panel-site { top: 74px; left: 44px; width: 460px; max-width: calc(100vw - 60px); max-height: calc(100vh - 86px); overflow: auto; }
+  .permission-title { font-size: 13px; font-weight: 600; color: var(--menu-fg); }
+  .permission-state { font-size: 11px; color: var(--btn-fg); margin-top: 2px; }
+  .permission-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
   .item {
     display: flex; align-items: center; justify-content: space-between; gap: 12px;
     width: 100%; padding: 7px 16px; text-align: left;
@@ -227,10 +233,10 @@
     </button>
 
     <div id="urlwrap">
-      <span id="urlicon">
+      <button id="urlicon" title="Site information and permissions" aria-label="Site information and permissions">
         <svg id="icon-lock" width="12" height="12" viewBox="0 0 12 12"><path d="M3 5V3.6a3 3 0 0 1 6 0V5" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="2" y="5" width="8" height="5.5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
         <svg id="icon-search" class="hidden" width="12" height="12" viewBox="0 0 12 12"><circle cx="5.2" cy="5.2" r="3.4" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M7.8 7.8L10.5 10.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
-      </span>
+      </button>
       <input id="omnibox" placeholder="Search Google or type a URL" spellcheck="false" autocomplete="off" aria-label="Address and search bar">
     </div>
 
@@ -257,6 +263,13 @@
 </div>
 
 <div id="scrim"></div>
+
+<div id="panel-site" class="panel hidden">
+  <div class="panel-head"><span>Site information</span><button class="fb" data-close="panel-site">✕</button></div>
+  <div class="row"><div><div class="label" id="site-display">—</div><div class="hint" id="site-security">—</div></div></div>
+  <div id="site-permissions"></div>
+  <div class="row"><div class="hint">Reset affects only this permission at this site. It does not delete cookies, logins, bookmarks or browsing storage.</div></div>
+</div>
 
 <div id="menu" class="panel hidden">
   <button class="item" data-act="newtab"><span>New tab</span><span class="key">Ctrl+T</span></button>
@@ -404,6 +417,7 @@
   let lastHeight = 0;
   let lastDl = {};
   let lastNotice = null;
+  let lastPermissionPrompt = 0;
   let menuOpen = false;
   let tsSel = 0;
 
@@ -412,6 +426,7 @@
 
   function render(s) {
     state = s;
+    window.__rustChromeState = s;
     document.documentElement.dataset.theme = s.prefs.theme || "light";
 
     const tabs = $("tabs");
@@ -454,6 +469,7 @@
     const secure = s.url.indexOf("https://") === 0;
     $("icon-lock").classList.toggle("hidden", !secure);
     $("icon-search").classList.toggle("hidden", secure);
+    renderSite(s);
 
     $("back").disabled = !s.can_back;
     $("forward").disabled = !s.can_forward;
@@ -618,6 +634,84 @@
     reportHeight();
   }
 
+  function renderSite(s) {
+    const site = s.site || {};
+    $("site-display").textContent = site.display || "RustChrome";
+    $("site-security").textContent = site.security || "Local browser page";
+    const list = $("site-permissions");
+    list.textContent = "";
+    const pending = s.pending_permissions || [];
+    const current = pending.find((request) => request.tab_id && request.origin === site.origin);
+    if (current && current.id !== lastPermissionPrompt) {
+      lastPermissionPrompt = current.id;
+      openPanel("panel-site");
+    }
+    if (!site.origin) {
+      const empty = document.createElement("div");
+      empty.className = "row";
+      empty.textContent = "Site permissions apply after navigating to an HTTP(S) page.";
+      list.appendChild(empty);
+      return;
+    }
+    for (const permission of site.permissions || []) {
+      const request = pending.find((entry) =>
+        entry.origin === site.origin && entry.kind === permission.kind);
+      const row = document.createElement("div");
+      row.className = "row";
+      const description = document.createElement("div");
+      const title = document.createElement("div");
+      title.className = "permission-title";
+      title.textContent = permission.kind
+        .replace("_", " ")
+        .replace(/\b\w/g, (letter) => letter.toUpperCase());
+      const status = document.createElement("div");
+      status.className = "permission-state";
+      status.textContent = request
+        ? "Permission requested now"
+        : `Policy: ${permission.policy} · WebView2: ${permission.state}`;
+      description.append(title, status);
+      row.appendChild(description);
+
+      const actions = document.createElement("div");
+      actions.className = "permission-actions";
+      const add = (label, action) => {
+        const button = document.createElement("button");
+        button.className = "link";
+        button.textContent = label;
+        button.addEventListener("click", () => {
+          if (request && ["allow_once", "allow", "block"].includes(action)) {
+            post({
+              cmd: "permissionresolve",
+              id: request.id,
+              action,
+            });
+          } else if (action === "reset" || action === "ask") {
+            post({
+              cmd: "permissionpolicy",
+              origin: site.origin,
+              kind: permission.kind,
+              action: "ask",
+            });
+          } else {
+            post({
+              cmd: "permissionpolicy",
+              origin: site.origin,
+              kind: permission.kind,
+              action,
+            });
+          }
+        });
+        actions.appendChild(button);
+      };
+      if (request) add("Allow once", "allow_once");
+      add("Always allow", "allow");
+      add("Block", "block");
+      add(request ? "Ask next time" : "Reset / Ask", "reset");
+      row.appendChild(actions);
+      list.appendChild(row);
+    }
+  }
+
   function renderTabSearch(ts) {
     const box = $("ts-results");
     box.textContent = "";
@@ -713,7 +807,7 @@
     // webview, which sits directly below the chrome. Rust clamps to the client
     // height. See #15.
     let panelOpen = false;
-    for (const id of ["menu", "panel-settings", "panel-downloads", "panel-closed", "tabsearch"]) {
+    for (const id of ["menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "tabsearch"]) {
       const p = $(id);
       if (p && !p.classList.contains("hidden")) { panelOpen = true; break; }
     }
@@ -723,7 +817,7 @@
   if (window.ResizeObserver) new ResizeObserver(reportHeight).observe($("chrome"));
 
   function closePanels() {
-    for (const id of ["menu", "panel-settings", "panel-downloads", "panel-closed", "tabsearch"]) $(id).classList.add("hidden");
+    for (const id of ["menu", "panel-site", "panel-settings", "panel-downloads", "panel-closed", "tabsearch"]) $(id).classList.add("hidden");
     $("scrim").classList.remove("show");
     menuOpen = false;
     reportHeight();
@@ -735,6 +829,10 @@
     reportHeight();
   }
   $("scrim").addEventListener("click", closePanels);
+  $("urlicon").addEventListener("click", (event) => {
+    event.stopPropagation();
+    openPanel("panel-site");
+  });
   $("menu-btn").addEventListener("click", (e) => {
     e.stopPropagation();
     if (menuOpen) closePanels(); else { openPanel("menu"); menuOpen = true; }
