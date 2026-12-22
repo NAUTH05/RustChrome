@@ -27,7 +27,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::{chrome, downloads, pages, privacy, webview, window};
+use crate::{chrome, diagnostics, downloads, pages, privacy, webview, window};
 
 /// Process start, for the startup measurement.
 pub static STARTUP: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -76,6 +76,8 @@ struct Tab {
     url: String,
     zoom: f64,
     scripts: Vec<String>,
+    script_generation: u64,
+    recovery_attempted: bool,
     /// The navigation the tab is supposed to end up on. `Some("")` means the
     /// new-tab page. Kept until a load succeeds so a cancelled navigation can
     /// be re-issued instead of leaving the tab blank.
@@ -374,6 +376,8 @@ impl App {
             url: url.clone(),
             zoom: self.prefs.zoom,
             scripts: Vec::new(),
+            script_generation: 0,
+            recovery_attempted: false,
             wants: Some(url),
             navigation_id: None,
             loading: true,
@@ -385,17 +389,21 @@ impl App {
             window::invalidate(self.hwnd);
         }
 
+        self.start_controller(id);
+        self.relayout();
+        self.push_state();
+    }
+
+    fn start_controller(&mut self, id: u64) {
         let env = self.env.clone();
         let hwnd = self.hwnd;
         let in_private = !self.prefs.keep_session;
-        let r = webview::create_controller(&env, hwnd, in_private, move |res| {
+        let result = webview::create_controller(&env, hwnd, in_private, move |res| {
             with_app(|a| a.on_controller(id, res));
         });
-        if let Err(e) = r {
+        if let Err(e) = result {
             self.on_controller(id, Err(e));
         }
-        self.relayout();
-        self.push_state();
     }
 
     fn on_controller(&mut self, id: u64, res: Result<webview::Created, String>) {
@@ -406,12 +414,14 @@ impl App {
                 unsafe {
                     let _ = created.controller.Close();
                 }
+                diagnostics::event("orphan_controller_closed", Some(id), None, None);
             }
             return;
         };
         match res {
             Err(e) => {
                 self.trace(&format!("tab {id} failed: {e}"));
+                diagnostics::event("controller_failed", Some(id), None, None);
                 self.tabs[idx].loading = false;
                 self.tabs[idx].title = "Tab failed".to_string();
                 self.push_state();
@@ -431,6 +441,7 @@ impl App {
                 );
             }
             Ok(created) => {
+                diagnostics::event("controller_created", Some(id), None, None);
                 let is_active = self.active_id == Some(id);
                 privacy::configure(&created.webview, &self.prefs, false);
                 let ua = if self.prefs.antifp {
@@ -607,8 +618,23 @@ impl App {
             }
 
             // -- renderer crash
-            let h = ProcessFailedEventHandler::create(Box::new(move |_s, _a| {
-                with_app(move |a| a.on_process_failed(id));
+            let h = ProcessFailedEventHandler::create(Box::new(move |_s, args| {
+                let Some(args) = args else {
+                    return Ok(());
+                };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND(0);
+                let _ = args.ProcessFailedKind(&mut kind);
+                let (reason, exit_code) =
+                    if let Ok(details) = args.cast::<ICoreWebView2ProcessFailedEventArgs2>() {
+                        let mut reason = COREWEBVIEW2_PROCESS_FAILED_REASON(0);
+                        let mut exit_code = 0;
+                        let _ = details.Reason(&mut reason);
+                        let _ = details.ExitCode(&mut exit_code);
+                        (reason.0, exit_code)
+                    } else {
+                        (0, 0)
+                    };
+                with_app(move |a| a.on_process_failed(id, kind.0, reason, exit_code));
                 Ok(())
             }));
             let mut t = 0i64;
@@ -641,28 +667,40 @@ impl App {
         };
         let old = std::mem::take(&mut self.tabs[idx].scripts);
         privacy::remove_scripts(&wv, &old);
+        self.tabs[idx].script_generation = self.tabs[idx].script_generation.wrapping_add(1);
+        let generation = self.tabs[idx].script_generation;
 
         if self.prefs.antifp {
             let js = privacy::antifp_js(self.seed, self.prefs.strict);
             privacy::add_script(&wv, &js, move |sid| {
-                with_app(move |a| a.track_script(id, sid))
+                with_app(move |a| a.track_script(id, generation, sid))
             });
         }
         if self.prefs.force_dark {
             privacy::add_script(&wv, &privacy::force_dark_js(), move |sid| {
-                with_app(move |a| a.track_script(id, sid))
+                with_app(move |a| a.track_script(id, generation, sid))
             });
         }
         for us in store::load_userscripts() {
             privacy::add_script(&wv, &us.code, move |sid| {
-                with_app(move |a| a.track_script(id, sid))
+                with_app(move |a| a.track_script(id, generation, sid))
             });
         }
     }
 
-    fn track_script(&mut self, tab_id: u64, script_id: String) {
-        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
-            t.scripts.push(script_id);
+    fn track_script(&mut self, tab_id: u64, generation: u64, script_id: String) {
+        let stale_webview = if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            if t.script_generation == generation {
+                t.scripts.push(script_id.clone());
+                None
+            } else {
+                t.webview.clone()
+            }
+        } else {
+            None
+        };
+        if let Some(wv) = stale_webview {
+            privacy::remove_scripts(&wv, &[script_id]);
         }
     }
 
@@ -981,6 +1019,7 @@ impl App {
         }
         self.tabs[idx].navigation_id = None;
         self.tabs[idx].loading = false;
+        diagnostics::event("navigation_completed", Some(id), Some(status), None);
 
         // WebView2 cancels the initial about:blank navigation when a controller
         // is created and we immediately load a page. A user Stop or a superseding
@@ -1078,11 +1117,56 @@ impl App {
         }
     }
 
-    fn on_process_failed(&mut self, id: u64) {
-        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
-            t.loading = false;
-            t.title = "Page crashed".to_string();
+    fn on_process_failed(&mut self, id: u64, kind: i32, reason: i32, exit_code: i32) {
+        diagnostics::event("process_failed", Some(id), Some(kind), Some(reason));
+        self.trace(&format!(
+            "tab {id} process failed: kind={kind} reason={reason} exit_code={exit_code}"
+        ));
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+        let recoverable = matches!(kind, 1 | 3) && !tab.recovery_attempted;
+        if recoverable {
+            tab.recovery_attempted = true;
+            tab.loading = true;
+            tab.title = "Recovering tab…".to_string();
+            unsafe {
+                let _ = PostMessageW(
+                    Some(self.hwnd),
+                    WM_RECOVER_TAB,
+                    WPARAM(id as usize),
+                    LPARAM(0),
+                );
+            }
+        } else if matches!(kind, 4..=9) {
+            self.notice =
+                Some("A WebView2 helper process exited; the page is still available".into());
+        } else {
+            tab.loading = false;
+            tab.title = "Page recovery required".to_string();
         }
+        self.push_state();
+    }
+
+    fn recover_tab(&mut self, id: u64) {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        if let Some(controller) = self.tabs[index].controller.take() {
+            unsafe {
+                let _ = controller.Close();
+            }
+        }
+        self.tabs[index].webview = None;
+        self.tabs[index].scripts.clear();
+        self.tabs[index].script_generation = self.tabs[index].script_generation.wrapping_add(1);
+        self.tabs[index].navigation_id = None;
+        self.tabs[index].loading = true;
+        if self.active_id == Some(id) {
+            window::invalidate(self.hwnd);
+        }
+        self.start_controller(id);
+        self.relayout();
         self.push_state();
     }
 
@@ -1121,6 +1205,7 @@ impl App {
                 let _ = c.Close();
             }
         }
+        diagnostics::event("controller_closed", Some(id), None, None);
         if self.tabs.is_empty() {
             self.active_id = None;
             self.new_tab(None, true);
@@ -1346,6 +1431,7 @@ impl App {
         total: i64,
         state: Option<COREWEBVIEW2_DOWNLOAD_STATE>,
     ) {
+        let mut finished = false;
         if let Some(d) = self.downloads.iter_mut().find(|d| d.id == id) {
             if got >= 0 {
                 d.received = got;
@@ -1354,8 +1440,13 @@ impl App {
                 d.total = total;
             }
             if let Some(s) = state {
-                d.state = downloads::map_state(s).to_string();
+                let mapped = downloads::map_state(s);
+                finished = matches!(mapped, "completed" | "interrupted");
+                d.state = mapped.to_string();
             }
+        }
+        if finished {
+            self.dl_ops.retain(|(operation_id, _)| *operation_id != id);
         }
         self.push_state();
     }
@@ -2470,6 +2561,7 @@ fn clear_profiles(profiles: &[ICoreWebView2Profile], timeout: Duration) {
 // ------------------------------------------------------------- window messages
 
 const WM_NEW_IDENTITY: u32 = WM_APP + 1;
+const WM_RECOVER_TAB: u32 = WM_APP + 2;
 
 /// Wipe every profile, close every tab and start fresh.
 fn run_new_identity() {
@@ -2513,6 +2605,10 @@ pub unsafe extern "system" fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         }
         WM_NEW_IDENTITY => {
             run_new_identity();
+            LRESULT(0)
+        }
+        WM_RECOVER_TAB => {
+            with_app(|a| a.recover_tab(wp.0 as u64));
             LRESULT(0)
         }
         WM_CLOSE => {

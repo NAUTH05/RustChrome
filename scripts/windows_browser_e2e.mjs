@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -50,6 +50,7 @@ const recoverServer = createServer((req, res) => {
 });
 const recoverUrl = `http://127.0.0.1:${recoverPort}/recover`;
 const debugPort = 9300 + Math.floor(Math.random() * 500);
+const diagnosticsPath = join(root, "diagnostics.jsonl");
 const sleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 
 async function until(label, fn, timeout = 15000) {
@@ -86,6 +87,27 @@ async function evaluate(target, expression) {
         const failure = response.error ?? response.result.exceptionDetails;
         if (failure) reject(new Error(JSON.stringify(failure)));
         else resolvePromise(response.result.result.value);
+      };
+    });
+  } finally {
+    ws.close();
+  }
+}
+
+async function command(target, method) {
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  try {
+    await new Promise((resolvePromise, reject) => {
+      const timer = setTimeout(() => reject(new Error(`CDP ${method} timed out`)), 5000);
+      ws.onerror = () => resolvePromise();
+      ws.onclose = () => resolvePromise();
+      ws.onopen = () => ws.send(JSON.stringify({ id: 1, method, params: {} }));
+      ws.onmessage = (event) => {
+        const response = JSON.parse(event.data);
+        if (response.id === 1) {
+          clearTimeout(timer);
+          resolvePromise();
+        }
       };
     });
   } finally {
@@ -141,6 +163,7 @@ try {
     env: {
       ...process.env,
       LOCALAPPDATA: root,
+      RUSTCHROME_DIAGNOSTICS_LOG: diagnosticsPath,
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}`,
     },
   });
@@ -344,6 +367,40 @@ try {
     return visible;
   })();
   check(visibleCount === 1, "rapid create/close leaves exactly one visible content controller", `visible=${visibleCount}`);
+
+  const uiPage = await ui();
+  const visibleTarget = await until("visible controller before crash", async () => {
+    for (const target of (await targets()).filter((entry) => entry.id !== uiPage.id)) {
+      if (await evaluate(target, "document.visibilityState === 'visible'")) return target;
+    }
+  });
+  const crashId = visibleTarget.id;
+  const crashUrl = visibleTarget.url;
+  await command(visibleTarget, "Page.crash").catch(() => {});
+  const recovered = await until("renderer controller recovery", async () => {
+    const replacement = (await targets()).find(
+      (target) =>
+        target.id !== uiPage.id &&
+        target.id !== crashId &&
+        target.url === crashUrl,
+    );
+    if (!replacement) return false;
+    return (await evaluate(replacement, "document.visibilityState")) === "visible" && replacement;
+  }, 20000);
+  check(recovered.id !== crashId, "renderer crash recreates the failed controller once");
+
+  const diagnosticLines = readFileSync(diagnosticsPath, "utf8").trim().split("\n");
+  const diagnosticRecords = diagnosticLines.map((line) => JSON.parse(line));
+  check(diagnosticRecords.length > 0, "lifecycle diagnostics are written");
+  check(
+    diagnosticRecords.every(
+      (record) =>
+        Object.keys(record).sort().join(",") ===
+        "code,event,secondary,tab_id,timestamp_unix_s",
+    ) &&
+      !diagnosticLines.some((line) => /https?:|cookie|header|document/i.test(line)),
+    "lifecycle diagnostics contain no URL or page data",
+  );
 } catch (error) {
   failed++;
   console.error(`FAIL ${error.message}`);
