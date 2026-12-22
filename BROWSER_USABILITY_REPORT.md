@@ -1,8 +1,8 @@
 # RustChrome — browser functionality and daily usability report
 
-Date: 2026-12-23  
-Branch: `feat/daily-usability-upgrade`  
-Target architecture: Rust + Win32 + WebView2  
+Date: 2026-12-23
+Branch: `feat/daily-usability-upgrade`
+Target architecture: Rust + Win32 + WebView2
 Release baseline: the previously verified v0.2.5 session/WebRTC build
 
 ## Summary
