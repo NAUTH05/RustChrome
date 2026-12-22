@@ -391,13 +391,32 @@ pub fn resolve_template(id: &str, custom: &[CustomEngine]) -> String {
 // ----------------------------------------------------------- per-site rules
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionAction {
+    Ask,
+    Allow,
+    Block,
+}
+
+impl Default for PermissionAction {
+    fn default() -> Self {
+        Self::Ask
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SiteRule {
-    /// Host, matched against the site and its subdomains.
+    /// Exact HTTP(S) origin or host scope. Host scopes include subdomains.
     pub host: String,
     /// "camera", "microphone", "geolocation", "notifications", "clipboard",
     /// "sensors", "autoplay", "downloads", "files", "midi", "windows",
     /// "unknown".
     pub kind: String,
+    /// Legacy rules wrote only `allow`. `action` is populated on load/save and
+    /// remains optional for backward-compatible deserialization.
+    #[serde(default)]
+    pub action: Option<PermissionAction>,
+    #[serde(default)]
     pub allow: bool,
 }
 
@@ -406,10 +425,21 @@ pub fn sites_path() -> PathBuf {
 }
 
 pub fn load_sites() -> Vec<SiteRule> {
-    std::fs::read_to_string(sites_path())
+    let mut rules: Vec<SiteRule> = std::fs::read_to_string(sites_path())
         .ok()
         .and_then(|s| serde_json::from_str::<Vec<SiteRule>>(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for rule in &mut rules {
+        rule.host = normalize_site_scope(&rule.host).unwrap_or_else(|| rule.host.clone());
+        if rule.action.is_none() {
+            rule.action = Some(if rule.allow {
+                PermissionAction::Allow
+            } else {
+                PermissionAction::Block
+            });
+        }
+    }
+    rules
 }
 
 pub fn save_sites(rules: &[SiteRule]) -> std::io::Result<()> {
@@ -420,13 +450,20 @@ pub fn save_sites(rules: &[SiteRule]) -> std::io::Result<()> {
 
 /// Host of a URL, lowercased, without a port.
 pub fn host_of(url: &str) -> Option<String> {
-    let (_, rest) = url.split_once("://")?;
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority
         .rsplit_once('@')
         .map(|(_, h)| h)
         .unwrap_or(authority);
-    let host = host_port.split(':').next().unwrap_or("");
+    let host = if host_port.starts_with('[') {
+        host_port.split(']').next()?.trim_start_matches('[')
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
     if host.is_empty() {
         None
     } else {
@@ -434,18 +471,173 @@ pub fn host_of(url: &str) -> Option<String> {
     }
 }
 
-fn host_matches(rule_host: &str, site: &str) -> bool {
-    site == rule_host || site.ends_with(&format!(".{rule_host}"))
+/// Canonical origin for an HTTP(S) URL. Paths, query strings and fragments are
+/// intentionally ignored because profile permission APIs are origin-scoped.
+pub fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let lower = authority.to_ascii_lowercase();
+    let normalized = if (scheme == "http" && lower.ends_with(":80"))
+        || (scheme == "https" && lower.ends_with(":443"))
+    {
+        lower
+            .strip_suffix(if scheme == "http" { ":80" } else { ":443" })
+            .unwrap_or(&lower)
+    } else {
+        &lower
+    };
+    Some(format!("{scheme}://{normalized}"))
+}
+
+/// A host scope applies to itself and subdomains. An origin scope is exact and
+/// preserves an explicit port. Single labels that are scheme-like are rejected.
+pub fn normalize_site_scope(raw: &str) -> Option<String> {
+    let value = raw.trim().to_ascii_lowercase();
+    if value.is_empty() || value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    if value.contains("://") {
+        let origin = origin_of(&value)?;
+        let suffix = value.split("://").nth(1)?;
+        if suffix.starts_with('/') {
+            return None;
+        }
+        return Some(origin);
+    }
+    if matches!(value.as_str(), "http" | "https" | "file" | "about")
+        || value.contains(['/', '@', '?', '#'])
+    {
+        return None;
+    }
+    let (host, port) = value
+        .split_once(':')
+        .map(|(host, port)| (host, Some(port)))
+        .unwrap_or((&value, None));
+    if port.is_some_and(|port| port.is_empty() || !port.chars().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    if host.is_empty()
+        || host
+            .split('.')
+            .any(|label| label.is_empty() || !valid_host_label(label))
+    {
+        return None;
+    }
+    Some(value)
+}
+
+fn valid_host_label(label: &str) -> bool {
+    !label.starts_with('-')
+        && !label.ends_with('-')
+        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn host_matches(rule_scope: &str, url: &str) -> bool {
+    if rule_scope.contains("://") {
+        return origin_of(url).as_deref() == Some(rule_scope);
+    }
+    let host = match host_of(url) {
+        Some(host) => host,
+        None => return false,
+    };
+    let rule_host = rule_scope.split(':').next().unwrap_or(rule_scope);
+    if rule_scope.contains(':') {
+        let Some(origin) = origin_of(url) else {
+            return false;
+        };
+        let Some((_, authority)) = origin.split_once("://") else {
+            return false;
+        };
+        if authority != rule_scope {
+            return false;
+        }
+    }
+    host == rule_host || host.ends_with(&format!(".{rule_host}"))
+}
+
+impl SiteRule {
+    pub fn permission_action(&self) -> PermissionAction {
+        self.action.clone().unwrap_or(if self.allow {
+            PermissionAction::Allow
+        } else {
+            PermissionAction::Block
+        })
+    }
+}
+
+pub fn site_policy(rules: &[SiteRule], url: &str, kind: &str) -> Option<PermissionAction> {
+    rules
+        .iter()
+        .filter(|r| r.kind == kind && host_matches(&r.host, url))
+        .max_by_key(|r| r.host.len())
+        .map(SiteRule::permission_action)
 }
 
 /// `Some(true)` allow, `Some(false)` deny, `None` no rule (caller decides).
 pub fn site_decision(rules: &[SiteRule], url: &str, kind: &str) -> Option<bool> {
-    let host = host_of(url)?;
+    match site_policy(rules, url, kind)? {
+        PermissionAction::Allow => Some(true),
+        PermissionAction::Block => Some(false),
+        PermissionAction::Ask => None,
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivacyProfile {
+    Balanced,
+    Compatibility,
+    Strict,
+}
+
+impl Default for PrivacyProfile {
+    fn default() -> Self {
+        Self::Balanced
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SitePrivacyRule {
+    pub scope: String,
+    pub profile: PrivacyProfile,
+}
+
+pub fn privacy_rules_path() -> std::path::PathBuf {
+    crate::data_dir().join("site-privacy.json")
+}
+
+pub fn load_privacy_rules() -> Vec<SitePrivacyRule> {
+    std::fs::read_to_string(privacy_rules_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<SitePrivacyRule>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|mut rule| {
+            rule.scope = normalize_site_scope(&rule.scope)?;
+            Some(rule)
+        })
+        .collect()
+}
+
+pub fn save_privacy_rules(rules: &[SitePrivacyRule]) -> std::io::Result<()> {
+    let tmp = privacy_rules_path().with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(rules)?)?;
+    std::fs::rename(&tmp, privacy_rules_path())
+}
+
+pub fn privacy_profile_for(rules: &[SitePrivacyRule], url: &str) -> PrivacyProfile {
     rules
         .iter()
-        .filter(|r| r.kind == kind && host_matches(&r.host, &host))
-        .max_by_key(|r| r.host.len())
-        .map(|r| r.allow)
+        .filter(|r| host_matches(&r.scope, url))
+        .max_by_key(|r| r.scope.len())
+        .map(|r| r.profile)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -637,11 +829,13 @@ mod tests {
             SiteRule {
                 host: "example.com".into(),
                 kind: "camera".into(),
+                action: None,
                 allow: true,
             },
             SiteRule {
                 host: "meet.example.com".into(),
                 kind: "camera".into(),
+                action: None,
                 allow: false,
             },
         ];
@@ -657,6 +851,98 @@ mod tests {
         assert_eq!(
             site_decision(&rules, "https://example.com", "microphone"),
             None
+        );
+    }
+
+    #[test]
+    fn site_scopes_normalize_origins_hosts_and_ports() {
+        assert_eq!(
+            normalize_site_scope("HTTPS://Example.COM:443/path"),
+            Some("https://example.com".into())
+        );
+        assert_eq!(
+            normalize_site_scope("example.com:8443"),
+            Some("example.com:8443".into())
+        );
+        assert_eq!(
+            normalize_site_scope("Example.COM"),
+            Some("example.com".into())
+        );
+        for invalid in [
+            "https",
+            "http",
+            "https://user:pw@example.com",
+            "javascript:alert(1)",
+            "example.com/path",
+            "",
+        ] {
+            assert!(normalize_site_scope(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn permission_policy_supports_ask_and_exact_origin_ports() {
+        let rules = vec![
+            SiteRule {
+                host: "example.test".into(),
+                kind: "microphone".into(),
+                action: Some(PermissionAction::Allow),
+                allow: true,
+            },
+            SiteRule {
+                host: "https://example.test:8443".into(),
+                kind: "microphone".into(),
+                action: Some(PermissionAction::Block),
+                allow: false,
+            },
+            SiteRule {
+                host: "ask.example.test".into(),
+                kind: "camera".into(),
+                action: Some(PermissionAction::Ask),
+                allow: false,
+            },
+        ];
+        assert_eq!(
+            site_policy(&rules, "https://example.test:443", "microphone"),
+            Some(PermissionAction::Allow)
+        );
+        assert_eq!(
+            site_policy(&rules, "https://example.test:8443", "microphone"),
+            Some(PermissionAction::Block)
+        );
+        assert_eq!(
+            site_policy(&rules, "https://ask.example.test", "camera"),
+            Some(PermissionAction::Ask)
+        );
+        assert_eq!(
+            site_decision(&rules, "https://ask.example.test", "camera"),
+            None
+        );
+    }
+
+    #[test]
+    fn privacy_profiles_are_scope_specific() {
+        let rules = vec![
+            SitePrivacyRule {
+                scope: "example.com".into(),
+                profile: PrivacyProfile::Compatibility,
+            },
+            SitePrivacyRule {
+                scope: "https://strict.example.com:8443".into(),
+                profile: PrivacyProfile::Strict,
+            },
+        ];
+        assert_eq!(
+            privacy_profile_for(&rules, "https://meet.example.com/"),
+            PrivacyProfile::Compatibility
+        );
+        assert_eq!(
+            privacy_profile_for(&rules, "https://strict.example.com:8443/"),
+            PrivacyProfile::Strict
+        );
+        assert_eq!(
+            privacy_profile_for(&rules, "https://other.test/"),
+            PrivacyProfile::Balanced
         );
     }
 

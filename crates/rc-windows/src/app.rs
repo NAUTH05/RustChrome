@@ -1642,6 +1642,11 @@ impl App {
         self.sites.push(features::SiteRule {
             host: host.clone(),
             kind: kind.to_string(),
+            action: Some(if allow {
+                features::PermissionAction::Allow
+            } else {
+                features::PermissionAction::Block
+            }),
             allow,
         });
         let _ = features::save_sites(&self.sites);
